@@ -1,1 +1,9 @@
-{"plugin_id":"example","version":"0.1.0","title":"Example Counter","entry":"example.js"}
+{
+  "plugin_id": "example",
+  "version": "0.1.0",
+  "title": "Example Counter",
+  "entry": "example.js",
+  "operations": {
+    "increment": {"description": "カウンターを1増やす", "parameters": {"type": "object", "properties": {}, "required": []}}
+  }
+}

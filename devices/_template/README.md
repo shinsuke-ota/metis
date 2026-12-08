@@ -12,3 +12,10 @@
 Other optional hooks: `tick()` updates local values once per second, and `observe(catalog, own_id)` receives the local node's current visible device catalog whenever local/descendant data changes. The catalog maps device ID to `connected`, `state`, `monitors`, and plugin metadata. Implement `settings()` to return JSON-serializable configuration and `restore_settings(settings)` to restore it after a node restart; the framework saves it after a successful local operation. See `devices/counter_summary` for a plugin that observes selected descendant IDs, including IDs that have not connected yet.
 
 For a Git submodule, an example installation command from the node project root is `git submodule add <repository-url> devices/example`. The installed plugin is trusted Python and JavaScript code; review it before installing. The node does not download arbitrary code through its settings API.
+
+Declare operation names in the manifest's `operations` object. Each value has a
+`description` and a `parameters` JSON Schema for the POST request's parameters object.
+The framework advertises this metadata upstream. Discover it with
+`GET /api/devices/{device_id}/operations` (also linked from `GET /api/devices` as
+`operations_url`). An omitted declaration is returned as `null`. Runtime
+requirements and validation remain in `operate()`.

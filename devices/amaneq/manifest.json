@@ -1,1 +1,16 @@
-{"plugin_id":"amaneq","version":"0.1.0","title":"AMANEQ","entry":"amaneq.js"}
+{
+  "plugin_id": "amaneq",
+  "version": "0.1.0",
+  "title": "AMANEQ",
+  "entry": "amaneq.js",
+  "operations": {
+    "configure": {"description": "接続先とメザニンを設定", "parameters": {"type": "object", "properties": {"host": {"type": "string"}, "mezzanine": {"type": "string", "enum": ["up", "low", "both"]}}, "required": ["host", "mezzanine"]}},
+    "set_scaler_interval": {"description": "スケーラーの更新周期を設定（秒）", "parameters": {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 1, "maximum": 60}}, "required": ["seconds"]}},
+    "read_sync": {"description": "MIKUMARI リンク状態を取得", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "read_mask": {"description": "現在の TDC マスクを取得", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "set_mask": {"description": "指定チャンネルをマスク・解除", "parameters": {"type": "object", "properties": {"channels": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 127}, "uniqueItems": true}, "masked": {"type": "boolean"}}, "required": ["channels", "masked"]}},
+    "set_mask_hex": {"description": "32 ch のマスクを32 bitの整数で置換", "parameters": {"type": "object", "properties": {"first": {"type": "integer", "enum": [0, 32, 64, 96]}, "word": {"type": "integer", "minimum": 0, "maximum": 4294967295}}, "required": ["first", "word"]}},
+    "apply_mask": {"description": "マスクと解除を一括適用。対象チャンネルは両リストで重複不可", "parameters": {"type": "object", "properties": {"mask": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 127}, "uniqueItems": true}, "unmask": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 127}, "uniqueItems": true}}, "required": ["mask", "unmask"]}},
+    "initialize": {"description": "Str-HRTDC のリセットと初期化を開始", "parameters": {"type": "object", "properties": {}, "required": []}}
+  }
+}

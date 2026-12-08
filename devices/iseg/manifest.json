@@ -1,1 +1,15 @@
-{"plugin_id":"iseg","version":"0.1.0","title":"iseg CC24","entry":"iseg.js"}
+{
+  "plugin_id": "iseg",
+  "version": "0.1.0",
+  "title": "iseg CC24",
+  "entry": "iseg.js",
+  "operations": {
+    "configure": {"description": "iCS2 の接続先・認証・CAN ラインを設定", "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "username": {"type": "string"}, "password": {"type": "string", "writeOnly": true}, "lines": {"type": "array", "items": {"type": "string", "enum": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}, "minItems": 1}}, "required": ["url"]}},
+    "configure_channel": {"description": "チャンネルの表示名・グループ・許容範囲を設定", "parameters": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}, "label": {"type": "string", "maxLength": 100}, "group": {"type": "string", "maxLength": 100}, "voltage_min": {"type": ["number", "null"]}, "voltage_max": {"type": ["number", "null"]}, "current_min": {"type": ["number", "null"]}, "current_max": {"type": ["number", "null"]}}, "required": ["serial", "channel"]}},
+    "configure_channels": {"description": "複数チャンネルの設定を一括変更", "parameters": {"type": "object", "properties": {"targets": {"type": "array", "items": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}}, "required": ["serial", "channel"]}, "minItems": 1}, "changes": {"type": "object", "properties": {"label": {"type": "string", "maxLength": 100}, "group": {"type": "string", "maxLength": 100}, "voltage_min": {"type": ["number", "null"]}, "voltage_max": {"type": ["number", "null"]}, "current_min": {"type": ["number", "null"]}, "current_max": {"type": ["number", "null"]}}, "required": [], "minProperties": 1, "additionalProperties": false}}, "required": ["targets", "changes"]}},
+    "set_voltage": {"description": "設定電圧を変更（V）", "parameters": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}, "value": {"type": "number"}}, "required": ["serial", "channel", "value"]}},
+    "set_current": {"description": "設定電流を変更（A）", "parameters": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}, "value": {"type": "number"}}, "required": ["serial", "channel", "value"]}},
+    "set_output": {"description": "出力を ON／OFF", "parameters": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}, "value": {"type": "boolean"}}, "required": ["serial", "channel", "value"]}},
+    "set_trip_action": {"description": "遅延トリップ動作を変更", "parameters": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}, "value": {"type": "integer", "minimum": 0, "maximum": 4}}, "required": ["serial", "channel", "value"]}}
+  }
+}

@@ -1,1 +1,9 @@
-{"plugin_id":"counter_summary","version":"0.1.0","title":"Counter Summary","entry":"counter_summary.js"}
+{
+  "plugin_id": "counter_summary",
+  "version": "0.1.0",
+  "title": "Counter Summary",
+  "entry": "counter_summary.js",
+  "operations": {
+    "configure": {"description": "集計するデバイスと監視項目を設定", "parameters": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "object", "properties": {"device_id": {"type": "string"}, "label": {"type": "string"}, "monitor": {"type": "string"}, "count_field": {"type": "string"}, "rate_field": {"type": "string"}}, "required": ["device_id"], "additionalProperties": false}, "maxItems": 100}}, "required": ["sources"]}}
+  }
+}

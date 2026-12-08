@@ -3,5 +3,8 @@
   "title": "AMANEQ 全体初期化",
   "version": "1.0.0",
   "entry": "amaneq_initialize.js",
-  "show_remote_tab_by_default": false
+  "show_remote_tab_by_default": false,
+  "operations": {
+    "initialize": {"description": "選択した Str-HRTDC ボードの一括初期化を開始", "parameters": {"type": "object", "properties": {"devices": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true}}, "required": ["devices"]}}
+  }
 }

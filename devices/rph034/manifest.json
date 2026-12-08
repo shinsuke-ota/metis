@@ -1,1 +1,11 @@
-{"plugin_id":"rph034","version":"0.1.0","title":"RPH-034","entry":"rph034.js"}
+{
+  "plugin_id": "rph034",
+  "version": "0.1.0",
+  "title": "RPH-034",
+  "entry": "rph034.js",
+  "operations": {
+    "configure": {"description": "RBCP 接続先を設定", "parameters": {"type": "object", "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}}, "required": ["host", "port"]}},
+    "set_label": {"description": "チャンネル表示名を設定", "parameters": {"type": "object", "properties": {"channel": {"type": "integer", "minimum": 1, "maximum": 4}, "label": {"type": "string", "maxLength": 100}}, "required": ["channel", "label"]}},
+    "off": {"description": "指定チャンネルの設定電圧をゼロにする", "parameters": {"type": "object", "properties": {"channel": {"type": "integer", "minimum": 1, "maximum": 4}}, "required": ["channel"]}}
+  }
+}

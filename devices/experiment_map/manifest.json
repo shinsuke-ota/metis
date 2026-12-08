@@ -1,1 +1,10 @@
-{"plugin_id":"experiment_map","version":"0.1.0","title":"実験チャンネル対応","entry":"experiment_map.js"}
+{
+  "plugin_id": "experiment_map",
+  "version": "0.1.0",
+  "title": "実験チャンネル対応",
+  "entry": "experiment_map.js",
+  "operations": {
+    "list": {"description": "実験チャンネル対応を一覧表示", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "assign": {"description": "指定時刻から有効な実験チャンネル対応を登録", "parameters": {"type": "object", "properties": {"experiment_id": {"type": "string"}, "logical_channel": {"type": "string"}, "namespace": {"type": "string"}, "source_key": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["experiment_id", "logical_channel", "namespace", "source_key", "valid_from"]}}
+  }
+}

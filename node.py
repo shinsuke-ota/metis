@@ -139,6 +139,17 @@ class Operation(BaseModel):
     parameters: dict = {}
 
 
+class OperationDescriptor(BaseModel):
+    description: str
+    parameters: dict
+
+
+class OperationCatalog(BaseModel):
+    device_id: str
+    connected: bool
+    operations: dict[str, OperationDescriptor] | None
+
+
 class Configuration(BaseModel):
     node_id: str
     parent_ws: str = ""
@@ -663,7 +674,8 @@ async def devices():
     return [{"id": device_id, "connected": info["connected"], "state": info.get("state", "unknown"),
              "show_tab": node.config["tab_visibility"].get(device_id,
                  device_id.startswith(node.node_id + ":") or info["plugin"].get("show_remote_tab_by_default", True)),
-             "plugin": {**info["plugin"],
+             "operations_url": f"/api/devices/{device_id}/operations",
+             "plugin": {**{key: value for key, value in info["plugin"].items() if key != "operations"},
                         "url": f"/plugins/{device_id}/{info['plugin']['entry']}?v={info['plugin']['revision']}"}}
             for device_id, info in node.catalog().items()]
 
@@ -675,6 +687,16 @@ async def plugin(device_id: str, asset_name: str):
         raise HTTPException(404)
     return Response(info["assets"][asset_name], media_type="text/javascript",
                     headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/devices/{device_id}/operations", response_model=OperationCatalog)
+async def list_operations(device_id: str):
+    """List operations declared by a local or downstream device."""
+    info = node.catalog().get(device_id)
+    if info is None:
+        raise HTTPException(404, "Unknown device")
+    return {"device_id": device_id, "connected": info["connected"],
+            "operations": info["plugin"].get("operations")}
 
 
 @app.post("/api/devices/{device_id}/operations")
