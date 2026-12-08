@@ -1,10 +1,18 @@
-import { createApp, h, ref, onUnmounted } from 'vue';
+import { createApp, h, ref, nextTick, onUnmounted } from 'vue';
+import OperationReference from './operation-reference.js';
 
 createApp({
   setup() {
     const devices = ref([]);
     const components = ref({});
     const selectedId = ref(null);
+    const referenceOpen = ref(false);
+    const referenceButton = ref(null);
+    async function closeReference() {
+      referenceOpen.value = false;
+      await nextTick();
+      referenceButton.value?.focus();
+    }
     let refreshing = false;
     async function refresh() {
       if (refreshing) return;
@@ -60,17 +68,22 @@ createApp({
       const selected = devices.value.find(device => device.id === selectedId.value) ?? devices.value[0];
       const key = `${selected.id}:${selected.plugin.revision}`;
       return h('section', [
-        h('div', {class: 'device-tabs', role: 'tablist', 'aria-label': 'デバイス'},
-          devices.value.map(device => h('button', {
-            key: device.id,
-            type: 'button',
-            role: 'tab',
-            id: `tab-${device.id}`,
-            'aria-selected': device.id === selected.id,
-            'aria-controls': 'device-panel',
-            'data-state': device.state ?? 'unknown',
-            onClick: () => { selectedId.value = device.id; },
-          }, `${device.id} · ${device.connected ? (device.state ?? 'unknown') : '切断'}`))),
+        h('div', {class: 'device-navigation'}, [
+          h('div', {class: 'device-tabs', role: 'tablist', 'aria-label': 'デバイス'},
+            devices.value.map(device => h('button', {
+              key: device.id,
+              type: 'button',
+              role: 'tab',
+              id: `tab-${device.id}`,
+              'aria-selected': device.id === selected.id,
+              'aria-controls': 'device-panel',
+              'data-state': device.state ?? 'unknown',
+              onClick: () => { selectedId.value = device.id; },
+            }, `${device.id} · ${device.connected ? (device.state ?? 'unknown') : '切断'}`))),
+          h('button', {ref: referenceButton, type: 'button', class: 'operation-reference-trigger',
+            'aria-haspopup': 'dialog', 'aria-expanded': referenceOpen.value,
+            onClick: () => { referenceOpen.value = true; }}, '操作一覧'),
+        ]),
         h('div', {
           id: 'device-panel',
           class: 'device-panel',
@@ -81,6 +94,7 @@ createApp({
           : components.value[key]
           ? [h(components.value[key], {key})]
           : [h('p', '画面を読み込み中')]),
+        referenceOpen.value ? h(OperationReference, {device: selected, onClose: closeReference}) : null,
       ]);
     };
   },

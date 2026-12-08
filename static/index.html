@@ -116,6 +116,32 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 .hv-panel tr[data-state]>:first-child{box-shadow:inset 3px 0 var(--state)}
 .hv-legend{display:inline-flex;align-items:center;gap:.35rem;padding:.2rem .4rem;color:var(--text)}
 .hv-legend::before{content:'';width:.6rem;height:.6rem;border-radius:50%;background:var(--state)}
+.device-navigation{display:flex;align-items:flex-start;gap:.55rem}
+.device-navigation .device-tabs{flex:1;min-width:0}
+.operation-reference-trigger{flex:none;padding:.35rem .7rem;background:#d7e4ec;color:#172d3a}
+.operation-reference{position:fixed;inset:.75rem .75rem .75rem auto;margin:0;width:min(39rem,calc(100vw - 1.5rem));max-width:none;max-height:none;box-sizing:border-box;border:1px solid #b6cbd7;border-radius:.75rem;padding:0;background:#fff;color:#172d3a;box-shadow:0 8px 32px #173a5738}
+.operation-reference[open]{display:flex;flex-direction:column}
+.operation-reference header{display:grid;grid-template-columns:1fr auto;align-items:center;gap:.35rem .6rem;padding:.85rem 1rem;border-bottom:1px solid #ccdae2}
+.operation-reference h2,.operation-reference p{margin:0}
+.operation-reference h2{font-size:1.2rem}
+.operation-reference header p{grid-column:1/-1;overflow-wrap:anywhere;font-size:.85rem}
+.operation-reference button{padding:.36rem .62rem}
+.operation-reference::backdrop{background:#132a4066}
+.operation-body{flex:1;min-height:0;overflow:auto;padding:.75rem 1rem}
+.operation-table,.operation-parameters{width:100%;border-collapse:collapse;font-size:.86rem;text-align:left;overflow-wrap:anywhere}
+.operation-table th,.operation-table td{padding:.4rem .45rem;vertical-align:top;border-bottom:1px solid #d7e4ec}
+.operation-table thead th,.operation-parameters thead th{background:#eaf2f6}
+.operation-table .operation-detail>td{padding:.25rem .45rem .55rem;background:#f7fafc}
+.operation-detail summary{cursor:pointer;color:#145780}
+.operation-detail details>p{margin:.65rem 0 .3rem}
+.operation-detail .operation-parameters{margin-top:.45rem}
+.operation-copy textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;background:#fff;color:#172d3a;border:1px solid #b6cbd7;border-radius:.25rem;padding:.4rem;font-family:monospace}
+.operation-copy button{margin-top:.3rem}
+.operation-status:not(:empty){padding:.5rem 1rem;border-top:1px solid #ccdae2;font-size:.85rem}
+@media(max-width:600px){
+  .operation-reference{inset:0;width:100%;height:100%;max-width:none;max-height:none;border:0;border-radius:0}
+  .operation-body{padding:.55rem}
+}
 </style><script type="importmap">{"imports":{"vue":"/static/vue.esm-browser.prod.js"}}</script>
 </head><body><main><h1>Metis (__METIS_VERSION__)</h1><p><a href="/setup">ノード設定</a></p><div id="app"></div></main>
 <script type="module" src="/static/host.js"></script></body></html>
