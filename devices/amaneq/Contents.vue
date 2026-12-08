@@ -7,6 +7,8 @@ const data = ref({});
 const host = ref('');
 const mezzanine = ref('up');
 const scalerInterval = ref(null);
+const scalerScale = ref('linear');
+const scalerLimit = ref(null);
 const tab = ref('Scalers');
 const slot = ref('all');
 const maskDraft = ref(new Map());
@@ -37,6 +39,15 @@ const masks = computed(() => online.value && Array.isArray(data.value.masked_cha
 const maskChanges = computed(() => masks.value ? [...maskDraft.value].filter(
   ([channel, masked]) => masks.value.has(channel) !== masked) : []);
 const maximum = computed(() => Math.max(0, ...channels.value.map(({rate}) => rate ?? 0)));
+const barLimit = computed(() => Number.isFinite(scalerLimit.value) && scalerLimit.value > 0
+  ? scalerLimit.value : maximum.value);
+
+function barWidth(rate, limit, scale) {
+  if (!(rate > 0 && limit > 0)) return '0%';
+  const capped = Math.min(rate, limit);
+  const fraction = scale === 'log' ? Math.log1p(capped) / Math.log1p(limit) : capped / limit;
+  return `${100 * fraction}%`;
+}
 const total = computed(() => channels.value.length > 0 && channels.value.every(({rate}) => rate != null)
   ? channels.value.reduce((sum, {rate}) => sum + rate, 0) : null);
 const job = computed(() => data.value.initialization);
@@ -161,7 +172,17 @@ onUnmounted(() => stop?.());
       <div class="amaneq-scaler-summary">
         <h3>フリーラン入力レート</h3>
         <span>全入力合計 <b>{{ online ? rateLabel(total) : '—' }}</b></span>
-        <span v-if="online && maximum > 0">横棒の上限 {{ rateLabel(maximum) }}</span>
+        <label>表示
+          <select v-model="scalerScale">
+            <option value="linear">線形</option>
+            <option value="log">対数</option>
+          </select>
+        </label>
+        <label>上限 (Hz)
+          <input v-model.number="scalerLimit" type="number" min="0" step="any"
+                 :placeholder="maximum > 0 ? String(maximum.toPrecision(4)) : '自動'"
+                 title="空欄または 0 で自動" class="amaneq-rate-limit">
+        </label>
         <form @submit.prevent="request('set_scaler_interval', {seconds: scalerInterval})">
           <label>更新周期 (秒)
             <input type="number" min="1" max="60" step="any" required
@@ -193,10 +214,13 @@ onUnmounted(() => stop?.());
           </thead>
           <tbody>
             <tr v-for="channel in group.rows" :key="channel.channel"
-                :style="{'--rate-width': maximum > 0 ? `${100 * (channel.rate ?? 0) / maximum}%` : '0%'}">
+                :style="{'--rate-width': barWidth(channel.rate, barLimit, scalerScale)}"
+                :data-over-limit="channel.rate > barLimit">
               <th scope="row">{{ channel.channel }}</th>
               <td>{{ number.format(channel.count) }}</td>
-              <td>{{ channel.rate == null ? '—' : number.format(channel.rate) }}</td>
+              <td>
+                <span v-if="channel.rate > barLimit" title="表示上限を超過" aria-label="表示上限を超過">▸ </span>{{ channel.rate == null ? '—' : number.format(channel.rate) }}
+              </td>
             </tr>
           </tbody>
         </table>

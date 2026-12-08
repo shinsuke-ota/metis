@@ -31,6 +31,7 @@
 .amaneq-scaler-summary label {
   margin-inline-start: auto;
 }
+.amaneq-rate-limit { width: 7em; }
 .amaneq-scaler-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
@@ -76,23 +77,6 @@
 .amaneq-scaler tbody tr:hover {
   outline: 1px solid #145780;
   outline-offset: -1px;
-}
-
-body:has(.amaneq-scaler-grid) {
-  padding-block: .75rem;
-}
-main:has(.amaneq-scaler-grid) > h1 {
-  margin: 0;
-  font-size: 1.2rem;
-}
-main:has(.amaneq-scaler-grid) > p {
-  margin-block: .2rem .55rem;
-}
-main:has(.amaneq-scaler-grid) .device-tabs button {
-  padding-block: .35rem;
-}
-main:has(.amaneq-scaler-grid) .device-panel {
-  padding-top: .5rem;
 }
 
 .amaneq-mask-actions {

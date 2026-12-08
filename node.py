@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import websockets
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from devices.base import DeviceStatus
@@ -23,6 +23,7 @@ from state_policy import STATES, evaluate
 from monitor_history import SQLiteMonitorHistory, sample_identity
 
 ROOT = Path(__file__).resolve().parent
+METIS_VERSION = "0.1.0"
 DB_PATH = Path(os.getenv("NODE_DB", "node.sqlite3"))
 MANAGEMENT_PLUGINS = tuple(name for name, factory in PLUGINS.items()
                            if getattr(factory, "management_plugin", False))
@@ -493,13 +494,14 @@ async def lifespan(app):
         await node.close_devices()
 
 
-app = FastAPI(title="Configurable node", lifespan=lifespan)
+app = FastAPI(title="Metis", version=METIS_VERSION, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 
 
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 async def index():
-    return FileResponse(ROOT / "static/index.html")
+    page = (ROOT / "static/index.html").read_text(encoding="utf-8")
+    return HTMLResponse(page.replace("__METIS_VERSION__", METIS_VERSION))
 
 
 @app.get("/setup")
