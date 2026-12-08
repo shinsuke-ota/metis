@@ -23,6 +23,10 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 <button type="button" id="add-manager">管理プラグインを追加</button>
 </fieldset>
 <fieldset>
+<legend>このノードのタブ表示</legend>
+<div id="tabs"></div>
+</fieldset>
+<fieldset>
 <legend>監視履歴</legend>
 <label>SQLite ファイル <input name="monitor_db" placeholder="例：monitor.sqlite3" autocomplete="off"></label>
 <p>ノード上のパスを指定します。空欄にすると、このノードでの履歴保存を停止します。</p>
@@ -38,9 +42,12 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 const form = document.getElementById('config');
 const message = document.getElementById('message');
 const managers = document.getElementById('managers');
+const tabs = document.getElementById('tabs');
 let managementTypes = [];
+let publicationDefaults = {};
+let tabVisibility = {};
 
-function addManager(id = '', type = '') {
+function addManager(id = '', type = '', published) {
   const row = document.createElement('div');
   const name = document.createElement('input');
   name.setAttribute('aria-label', '管理インスタンス ID');
@@ -55,7 +62,15 @@ function addManager(id = '', type = '') {
   remove.type = 'button';
   remove.textContent = '削除';
   remove.addEventListener('click', () => row.remove());
-  row.append(name, select, remove);
+  const publication = document.createElement('label');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = published ?? publicationDefaults[select.value] ?? true;
+  select.addEventListener('change', () => {
+    checkbox.checked = publicationDefaults[select.value] ?? true;
+  });
+  publication.append(checkbox, '上流に公開');
+  row.append(name, select, publication, remove);
   managers.append(row);
 }
 document.getElementById('add-manager').addEventListener('click', () => addManager());
@@ -69,7 +84,11 @@ async function load() {
     form.elements.parent_ws.value = data.parent_ws;
     managementTypes = data.available_management_plugins;
     document.getElementById('add-manager').disabled = !managementTypes.length;
-    for (const [id, type] of Object.entries(data.management_plugins)) addManager(id, type);
+    publicationDefaults = data.management_publication_defaults;
+    tabVisibility = data.tab_visibility;
+    for (const [id, type] of Object.entries(data.management_plugins)) {
+      addManager(id, type, data.management_publication[id]);
+    }
     form.elements.device_instances.value = data.device_instances.join(', ');
     for (const name of data.available_plugins) {
       if (managementTypes.includes(name) && name !== data.device_plugin) continue;
@@ -81,6 +100,19 @@ async function load() {
     for (const key of ['monitor_db', 'monitor_mode', 'monitor_interval']) {
       form.elements[key].value = data[key];
     }
+    const catalog = await fetch('/api/devices', {cache: 'no-store'});
+    if (!catalog.ok) throw new Error(`HTTP ${catalog.status}`);
+    const devices = await catalog.json();
+    for (const device of devices) {
+      const label = document.createElement('label');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.deviceId = device.id;
+      checkbox.defaultChecked = device.show_tab;
+      label.append(checkbox, `${device.id} · ${device.plugin.title ?? device.plugin.plugin_id}`);
+      tabs.append(label);
+    }
+    if (!devices.length) tabs.textContent = '表示できるデバイスがありません。';
   } catch (error) { message.textContent = `設定を取得できません: ${error.message}`; }
 }
 form.addEventListener('submit', async event => {
@@ -92,12 +124,21 @@ form.addEventListener('submit', async event => {
     const entries = Array.from(managers.children, row => [row.querySelector('input').value.trim(), row.querySelector('select').value]);
     if (new Set(entries.map(([id]) => id)).size !== entries.length) throw new Error('管理インスタンス ID が重複しています');
     dataToSave.management_plugins = Object.fromEntries(entries);
+    dataToSave.management_publication = Object.fromEntries(Array.from(managers.children, (row, index) =>
+      [entries[index][0], row.querySelector('input[type="checkbox"]').checked]));
+    dataToSave.tab_visibility = {...tabVisibility};
+    for (const checkbox of tabs.querySelectorAll('input')) {
+      if (checkbox.checked === checkbox.defaultChecked) continue;
+      dataToSave.tab_visibility[checkbox.dataset.deviceId] = checkbox.checked;
+    }
     const response = await fetch('/api/config', {
       method: 'PUT', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(dataToSave),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+    tabVisibility = data.tab_visibility;
+    for (const checkbox of tabs.querySelectorAll('input')) checkbox.defaultChecked = checkbox.checked;
     message.textContent = '設定を保存しました。';
   } catch (error) { message.textContent = `保存できません: ${error.message}`; }
 });

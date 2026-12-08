@@ -12,7 +12,7 @@ createApp({
       try {
         const response = await fetch('/api/devices');
         if (!response.ok) throw new Error(response.status);
-        devices.value = await response.json();
+        devices.value = (await response.json()).filter(device => device.show_tab !== false);
         if (!devices.value.some(device => device.id === selectedId.value)) {
           selectedId.value = devices.value[0]?.id ?? null;
         }

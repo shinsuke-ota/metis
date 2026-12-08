@@ -1,0 +1,7 @@
+{
+  "plugin_id": "amaneq_initialize",
+  "title": "AMANEQ 全体初期化",
+  "version": "1.0.0",
+  "entry": "amaneq_initialize.js",
+  "show_remote_tab_by_default": false
+}

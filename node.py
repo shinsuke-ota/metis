@@ -34,7 +34,9 @@ def registrations(config):
 
 
 def public_config(config):
-    return {**config, "available_plugins": list(PLUGINS), "available_management_plugins": MANAGEMENT_PLUGINS}
+    return {**config, "available_plugins": list(PLUGINS), "available_management_plugins": MANAGEMENT_PLUGINS,
+            "management_publication_defaults": {
+                name: getattr(PLUGINS[name], "publish_by_default", True) for name in MANAGEMENT_PLUGINS}}
 
 
 
@@ -50,7 +52,9 @@ def load_config():
     }
     config = {key: values.get(key, default) for key, default in defaults.items()}
     config.update(device_instances=json.loads(values.get("device_instances", "[]")),
-                  management_plugins=json.loads(values.get("management_plugins", "{}")))
+                  management_plugins=json.loads(values.get("management_plugins", "{}")),
+                  management_publication=json.loads(values.get("management_publication", "{}")),
+                  tab_visibility=json.loads(values.get("tab_visibility", "{}")))
     return config
 
 
@@ -116,8 +120,17 @@ def validate_config(values, current):
         raise HTTPException(422, "同種デバイスの登録には担当デバイスの種類を指定してください")
     if any(plugin not in MANAGEMENT_PLUGINS for plugin in managers.values()):
         raise HTTPException(422, "管理プラグインの種類が無効です")
+    publication = (current["management_publication"] if values.management_publication is None
+                   else values.management_publication)
+    if values.management_publication is not None and not publication.keys() <= managers.keys():
+        raise HTTPException(422, "公開設定には登録済みの管理インスタンスを指定してください")
+    publication = {key: enabled for key, enabled in publication.items() if key in managers}
+    visibility = current["tab_visibility"] if values.tab_visibility is None else values.tab_visibility
+    if any(not re.fullmatch(r"[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{1,100}", key) for key in visibility):
+        raise HTTPException(422, "タブ表示設定にはノード ID:インスタンス ID を指定してください")
     return {"node_id": node_id, "parent_ws": parent_ws, "device_plugin": values.device_plugin,
-            "device_instances": instances, "management_plugins": managers, **history}
+            "device_instances": instances, "management_plugins": managers,
+            "management_publication": publication, "tab_visibility": visibility, **history}
 
 
 class Operation(BaseModel):
@@ -131,6 +144,8 @@ class Configuration(BaseModel):
     device_plugin: str = ""
     device_instances: list[str] | None = None
     management_plugins: dict[str, str] | None = None
+    management_publication: dict[str, bool] | None = None
+    tab_visibility: dict[str, bool] | None = None
     monitor_db: str | None = None
     monitor_mode: str | None = None
     monitor_interval: str | None = None
@@ -159,15 +174,26 @@ class Node:
             raise ValueError("Invalid NODE_MONITOR_MODE or NODE_MONITOR_INTERVAL")
         history_path = self.config["monitor_db"]
         self.monitor_history = SQLiteMonitorHistory(history_path) if history_path else None
-        self.bind_management_history(self.devices)
+        self.bind_plugin_services(self.devices)
         self.child_states = {}  # direct child ID -> last state and connection flag
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
 
-    def bind_management_history(self, devices):
+    def bind_plugin_services(self, devices):
         for device in devices.values():
             bind = getattr(device, "bind_monitor_history", None)
             if callable(bind):
                 bind(lambda: self.monitor_history)
+            bind_request = getattr(device, "bind_device_request", None)
+            if callable(bind_request):
+                bind_request(self.request)
+
+    def published(self, device_id):
+        instance = device_id.removeprefix(self.node_id + ":")
+        plugin = self.config["management_plugins"].get(instance)
+        if plugin is None or device_id != self.device_id(instance):
+            return True
+        return self.config["management_publication"].get(
+            instance, getattr(PLUGINS[plugin], "publish_by_default", True))
 
     def device_id(self, instance):
         return f"{self.node_id}:{instance}"
@@ -284,7 +310,7 @@ class Node:
             await asyncio.to_thread(self.monitor_history.append, samples)
 
     async def forward_monitors(self, device_id, values, samples):
-        if self.parent:
+        if self.parent and self.published(device_id):
             try:
                 await self.parent.send(json.dumps({"type": "monitor", "device_id": device_id,
                                                    "monitors": values, "samples": samples}))
@@ -381,9 +407,11 @@ class Node:
             else:
                 future.set_result(message["value"])
 
-    async def handle_request(self, message, send):
+    async def handle_request(self, message, send, *, from_parent=False):
         response = {"type": "reply", "request_id": message["request_id"]}
         try:
+            if from_parent and not self.published(message["device_id"]):
+                raise ConnectionError("device unavailable")
             response["value"] = await self.request(
                 message["device_id"], message["operation"], message.get("parameters", {}))
         except (ConnectionError, ValueError, asyncio.TimeoutError) as exc:
@@ -407,7 +435,7 @@ async def upstream():
                     previous = None
                     revision = -1
                     while True:
-                        catalog = node.catalog()
+                        catalog = {key: info for key, info in node.catalog().items() if node.published(key)}
                         metadata = {key: {name: value for name, value in info.items()
                                           if name not in ("monitors", "samples")} for key, info in catalog.items()}
                         fingerprint = json.dumps(metadata, sort_keys=True)
@@ -424,7 +452,7 @@ async def upstream():
                     async for raw in connection:
                         message = json.loads(raw)
                         if message.get("type") == "request":
-                            job = asyncio.create_task(node.handle_request(message, lambda reply: connection.send(json.dumps(reply))))
+                            job = asyncio.create_task(node.handle_request(message, lambda reply: connection.send(json.dumps(reply)), from_parent=True))
                             requests.add(job)
                             job.add_done_callback(requests.discard)
                         elif message.get("type") == "reply":
@@ -509,6 +537,7 @@ async def put_config(values: Configuration):
         save_config(changed)
         node.config = changed
         apply_monitor_config()
+        await node.notify_change()
         return public_config(changed)
 
     retained = {key: device for key, device in node.devices.items() if before[key] == after.get(key)}
@@ -529,7 +558,7 @@ async def put_config(values: Configuration):
     node.node_id = changed["node_id"]
     node.parent_ws = changed["parent_ws"]
     node.devices = devices
-    node.bind_management_history(devices)
+    node.bind_plugin_services(devices)
     node.latest = {key: node.latest[key] if key in retained else device.monitors()
                    for key, device in devices.items()}
     node.latest_samples = {key: samples for key, samples in node.latest_samples.items() if key in retained}
@@ -630,6 +659,8 @@ async def state_events():
 @app.get("/api/devices")
 async def devices():
     return [{"id": device_id, "connected": info["connected"], "state": info.get("state", "unknown"),
+             "show_tab": node.config["tab_visibility"].get(device_id,
+                 device_id.startswith(node.node_id + ":") or info["plugin"].get("show_remote_tab_by_default", True)),
              "plugin": {**info["plugin"],
                         "url": f"/plugins/{device_id}/{info['plugin']['entry']}?v={info['plugin']['revision']}"}}
             for device_id, info in node.catalog().items()]

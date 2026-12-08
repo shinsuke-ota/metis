@@ -1,0 +1,415 @@
+"""Native Python RBCP functions corresponding to the AMANEQ utilities."""
+import asyncio
+import socket
+from contextlib import contextmanager
+from functools import partial
+from struct import Struct, unpack
+
+HEADER = Struct("!BBBBI")
+RBCP_PORT = 4660
+RBCP_TIMEOUT = 0.25
+REGISTER_BYTE_STEP = 0x10000
+FIRMWARE = {0x60C4: "Str-LRTDC", 0x61C4: "Str-LRTDC-10G", 0xC480: "Str-HRTDC"}
+HRTDC = 0xC480
+SYSTEM_WORDS = 18
+COUNTER_MODULUS = 1 << 32
+FRAME_CLOCKS = 1 << 16
+FRAME_MASK = (1 << 24) - 1
+CLOCK_HZ = 125_000_000
+FRAME_SECONDS = FRAME_CLOCKS / CLOCK_HZ
+MAX_SAMPLE_GAP = 30
+
+BRIDGE = {"up": 0x30000000, "low": 0x40000000}
+SLOT_BITS = {"up": 1, "low": 2}
+DDR_INIT = 0x20200000
+DDR_CONTROL = 0x20300000
+DDR_STATUS = 0x20400000
+MZN_TEST_MODE = 0x1000
+MZN_CALIBRATION = 0x1010
+MZN_LUT_STATUS = 0x2030
+MZN_LUT_SWITCH = 0x2020
+
+
+@contextmanager
+def connect(host):
+    """指定 IPv4 アドレスの UDP 4660 番に接続するコンテキストマネージャー。
+
+    `with connect(host) as board:` 内で同じボードの操作を順に await する。
+    スコープを出るとソケットを閉じる。通信失敗時は ConnectionError。
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((host, RBCP_PORT))
+            sock.setblocking(False)
+            yield Board(sock)
+    except OSError as exc:
+        if isinstance(exc, ConnectionError):
+            raise
+        raise ConnectionError(f"RBCP {host}: {exc}") from exc
+
+
+class Board:
+    def __init__(self, sock):
+        """接続済みのノンブロッキング UDP ソケット sock を受け取る。通常は connect を使う。"""
+        self.sock = sock
+        self.transaction = 0
+
+    async def exchange(self, command, address, size, payload=b""):
+        """RBCP 要求を１件送信し、ACK のデータ部分を bytes で返す。
+
+        command は読み出し 0xc0 または書き込み 0x80。address はバスアドレス、
+        size はバイト数。書き込み時は同じ長さの payload を渡す。
+        タイムアウト、バスエラー、ACK の不一致は ConnectionError。
+        """
+        loop = asyncio.get_running_loop()
+        self.transaction = (self.transaction + 1) % 256
+        request = HEADER.pack(0xff, command, self.transaction, size, address)
+        expected = (0xff, command | 0x08, self.transaction, size, address)
+        try:
+            await asyncio.wait_for(loop.sock_sendall(self.sock, request + payload), RBCP_TIMEOUT)
+            deadline = loop.time() + RBCP_TIMEOUT
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise TimeoutError
+                reply = await asyncio.wait_for(loop.sock_recv(self.sock, 512), remaining)
+                if len(reply) < HEADER.size:
+                    raise ConnectionError("RBCP 応答が短すぎます")
+                fields = HEADER.unpack_from(reply)
+                if fields[2] == self.transaction:
+                    break
+        except TimeoutError as exc:
+            raise ConnectionError(f"RBCP 0x{address:08x}: タイムアウト") from exc
+        data = reply[HEADER.size:]
+        if fields != expected or (command == 0xc0 and len(data) != size):
+            raise ConnectionError(f"RBCP 0x{address:08x}: 応答不一致またはバスエラー")
+        if command == 0x80 and data not in (b"", payload):
+            raise ConnectionError(f"RBCP 0x{address:08x}: 書き込み ACK 不一致")
+        return data
+
+    async def read_register(self, address, width=1):
+        """本体の address から width バイトを読み、リトルエンディアンの整数を返す。
+
+        address はレジスタの先頭アドレス。後続バイトは 0x10000 刻みで読む。
+        UDP 通信失敗時は ConnectionError。
+        """
+        data = bytearray()
+        for index in range(width):
+            data.extend(await self.exchange(0xc0, address + index * REGISTER_BYTE_STEP, 1))
+        return int.from_bytes(data, "little")
+
+    async def write_register(self, address, value, width=1):
+        """本体の address に符号なし整数 value を width バイトで書く。
+
+        後続バイトのアドレスは 0x10000 刻み。戻り値は None。
+        値が幅に収まらない場合は OverflowError、通信失敗時は ConnectionError。
+        """
+        for index, byte in enumerate(value.to_bytes(width, "little")):
+            await self.exchange(0x80, address + index * REGISTER_BYTE_STEP, 1, bytes([byte]))
+
+    async def _mzn_byte(self, slot, address, command, byte=0):
+        """slot のブリッジに１バイト分の要求を発行する。読み出し結果は呼び出し側で回収する。"""
+        base = BRIDGE[slot]
+        await self.write_register(base, command << 24 | address << 8 | byte, 4)
+        await self.write_register(base + 0x01000000, 0)
+
+    async def read_mzn_register(self, slot, address, width=1):
+        """HRTDC の slot（"up" または "low"）で address から width バイトを読む。
+
+        メザニンの後続バイトは連続アドレス。符号なし整数を返す。
+        通信失敗時は ConnectionError。
+        """
+        data = bytearray()
+        for index in range(width):
+            await self._mzn_byte(slot, address + index, 0x20)
+            data.append(await self.read_register(BRIDGE[slot] + 0x00100000))
+        return int.from_bytes(data, "little")
+
+    async def write_mzn_register(self, slot, address, value, width=1):
+        """HRTDC の slot（"up" または "low"）で address に value を width バイトで書く。
+
+        メザニンの後続バイトは連続アドレス。戻り値は None。
+        値が幅に収まらない場合は OverflowError、通信失敗時は ConnectionError。
+        """
+        for index, byte in enumerate(value.to_bytes(width, "little")):
+            await self._mzn_byte(slot, address + index, 0x10, byte)
+
+    async def get_version(self):
+        """ファームウェアの (ID の整数, "メジャー.マイナー" の文字列) を返す。
+
+        通信失敗時は ConnectionError。
+        """
+        version = await self.read_register(0xe0100000, 4)
+        return version >> 16, f"{version >> 8 & 0xff}.{version & 0xff}"
+
+    async def show_mikumari(self):
+        """ポート別の CBT・MIKUMARI・LACCP 状態、IDELAY、ビットスリップ数を文字列で返す。
+
+        ポートの詳細を読む際はボードのポート選択レジスタを切り替える。
+        通信失敗時は ConnectionError。
+        """
+        count = await self.read_register(0x02000000)
+        if count > 32:
+            raise ConnectionError(f"MIKUMARI ポート数が不正です: {count}")
+        states = [await self.read_register(address, 4) for address in (0, 0x00500000, 0x00600000)]
+        rows = ["Port  CBT   MIKUMARI  LACCP  IDELAY  Bitslip"]
+        for port in range(count):
+            await self.write_register(0x01000000, port)
+            tap = await self.read_register(0x00100000)
+            slip = await self.read_register(0x00300000)
+            cbt, link, sync = ("UP" if value & (1 << port) else "DOWN" for value in states)
+            rows.append(f"{port:4}  {cbt:4}  {link:8}  {sync:5}  {tap:6}  {slip:7}")
+        if not count:
+            rows.append("MIKUMARI ポートなし")
+        return "\n".join(rows)
+
+    async def _latch(self, read, write, reset, latch, status):
+        """read/write で FIFO 状態を確認し、残データがあれば FIFO をリセットしてラッチする。
+
+        reset、latch、status は対象の各レジスタアドレス。ラッチ不可時は ConnectionError。
+        """
+        if not await read(status) & 1:
+            await write(reset, 4)
+            await write(reset, 0)
+        for _ in range(10):
+            if await read(latch) & 1:
+                return
+            await asyncio.sleep(0.001)
+        raise ConnectionError("スケーラーをラッチできませんでした")
+
+    async def read_scr(self):
+        """Str-LRTDC 系本体のフリーランスケーラー 128 ch をラッチして読む。
+
+        戻り値は (125 MHz のラッチ時刻, 稼働時間カウンタの生値, CH 0–127 の積算値)。
+        通信失敗やスケーラーデータ異常時は ConnectionError。
+        """
+        size = await self.read_register(0x80200000)
+        validate_scaler_size(size, 128)
+        await self._latch(self.read_register, self.write_register, 0x80000000, 0x80100000, 0x80300000)
+        data = bytearray()
+        for offset in range(0, size * 4, 128):
+            data.extend(await self.exchange(0xc0, 0x81000000, min(128, size * 4 - offset)))
+        return scaler_sample(unpack(f"<{size}I", data))
+
+    async def read_mzn_scr(self, slot):
+        """HRTDC の slot（"up" または "low"）のフリーランスケーラー 32 ch を読む。
+
+        戻り値は (125 MHz のラッチ時刻, 稼働時間カウンタの生値, スロット内 CH 0–31 の積算値)。
+        通信失敗やスケーラーデータ異常時は ConnectionError。
+        """
+        read = partial(self.read_mzn_register, slot)
+        write = partial(self.write_mzn_register, slot)
+        size = await read(0x8020)
+        validate_scaler_size(size, 32)
+        await self._latch(read, write, 0x8000, 0x8010, 0x8030)
+        return scaler_sample([await read(0x8100, 4) for _ in range(size)])
+
+    async def gen_user_reset(self):
+        """本体側のユーザーリセットを発行する。戻り値は None。通信失敗時は ConnectionError。"""
+        await self.write_register(0xe0000000, 0)
+
+    async def gen_mzn_userreset(self, slot):
+        """HRTDC の slot（"up" または "low"）にリセットパルスを送る。
+
+        戻り値は None。不正な slot は ValueError、通信失敗時は ConnectionError。
+        """
+        if slot not in SLOT_BITS:
+            raise ValueError('メザニンのリセット対象は "up" または "low" です')
+        control = await self.read_register(DDR_CONTROL)
+        await self.write_register(DDR_CONTROL, control | (SLOT_BITS[slot] << 4))
+        await self.write_register(DDR_CONTROL, control)
+
+    async def _align_ddr(self, slot):
+        """slot の DDR をテストモードで最大５回調整し、整列できたかを bool で返す。"""
+        bit = SLOT_BITS[slot]
+        await self.write_register(DDR_CONTROL, bit | (bit << 2))
+        for _ in range(5):
+            await self.write_mzn_register(slot, MZN_TEST_MODE, 1)
+            try:
+                await self.write_register(DDR_INIT, 0)
+                await asyncio.sleep(1)
+                if await self.read_register(DDR_STATUS) & bit:
+                    return True
+            finally:
+                await self.write_mzn_register(slot, MZN_TEST_MODE, 0)
+        return False
+
+    async def _calibrate_lut(self, slot):
+        """slot の較正 LUT が準備完了になるまで待ち、切り替えを要求する。
+
+        成功時は True、準備期限を超えた場合は False。通信失敗時は ConnectionError。
+        """
+        ready = False
+        await self.write_mzn_register(slot, MZN_CALIBRATION, 1)
+        try:
+            await asyncio.sleep(1)
+            deadline = asyncio.get_running_loop().time() + 15
+            while asyncio.get_running_loop().time() < deadline:
+                if await self.read_mzn_register(slot, MZN_LUT_STATUS) & 1:
+                    ready = True
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            await self.write_mzn_register(slot, MZN_CALIBRATION, 0)
+        if ready:
+            await self.write_mzn_register(slot, MZN_LUT_SWITCH, 1)
+        return ready
+
+    async def initialize(self, slots):
+        """指定スロットの DDR 整列と較正 LUT の準備を行う。
+
+        slots は装着済みの "up" / "low" のリスト。本体・メザニンのリセットと
+        TDC 制御レジスタ設定を済ませてから呼ぶ。通常はモジュール関数 initialize を使う。
+        {slot: {"ddr": bool, "lut": bool}} を返す。通信失敗時は ConnectionError。
+        """
+        slots = validate_mzn_slots(slots)
+        aligned = {}
+        # The official two-slot sequence places Lower in test mode first.
+        try:
+            if "low" in slots:
+                await self.write_mzn_register("low", MZN_TEST_MODE, 1)
+            for slot in slots:
+                aligned[slot] = await self._align_ddr(slot)
+        finally:
+            try:
+                if "low" in slots and "low" not in aligned:
+                    await self.write_mzn_register("low", MZN_TEST_MODE, 0)
+            finally:
+                await self.write_register(DDR_CONTROL, sum(SLOT_BITS[s] << 2 for s in slots))
+        return {slot: {"ddr": aligned[slot], "lut": aligned[slot] and await self._calibrate_lut(slot)}
+                for slot in slots}
+
+
+def validate_scaler_size(words, channels):
+    """スケーラーの words がシステム情報 18 ワードと channels の合計か確認する。
+
+    一致すれば None、不一致なら ConnectionError。双方の引数の単位はワード。
+    """
+    if words != SYSTEM_WORDS + channels:
+        raise ConnectionError(f"スケーラーデータ長が不正です: {words} words")
+
+
+def scaler_sample(words):
+    """検証済みのスケーラーワード列から (ラッチ時刻, 稼働時間, 積算値列) を取り出す。
+
+    ラッチ時刻は 125 MHz の 40 bit カウンタ。時刻フィールドが範囲外なら ConnectionError。
+    """
+    fine, frame, uptime = words[:3]
+    if fine >= 1 << 16 or frame >= 1 << 24:
+        raise ConnectionError("スケーラーのラッチ時刻が不正です")
+    return (frame << 16) | fine, uptime, words[SYSTEM_WORDS:]
+
+
+async def get_version(host):
+    """host のファームウェアを識別し、(ID の整数, バージョン文字列) を返す。
+
+    一時的に RBCP 接続を開く。通信失敗時は ConnectionError。
+    """
+    with connect(host) as board:
+        return await board.get_version()
+
+
+async def show_mikumari(host):
+    """host の MIKUMARI ポート診断結果を表示用文字列で返す。
+
+    一時的に RBCP 接続を開く。通信失敗時は ConnectionError。
+    """
+    with connect(host) as board:
+        return await board.show_mikumari()
+
+
+async def read_scaler(host, slot):
+    """host の指定スケーラーをラッチして、そのサンプルを返す。
+
+    slot は Str-LRTDC 系なら "main"、HRTDC なら "up" または "low"。
+    同じ slot から取得した前回値と今回値を channel_rates に渡すと Hz に換算できる。
+    通信失敗やデータ異常時は ConnectionError。
+    """
+    with connect(host) as board:
+        if slot == "main":
+            return await board.read_scr()
+        return await board.read_mzn_scr(slot)
+
+
+def channel_rates(previous, current):
+    """同一スケーラーの previous と current の差分をチャンネルごとの Hz に換算する。
+
+    サンプルは read_scaler の戻り値。24 bit ハートビートフレーム番号と 32 bit 積算値の周回を補正する。
+    前回値が None、稼働時間が減少、または時刻差が有効範囲外なら各 ch に None を返す。
+    """
+    timestamp, uptime, counts = current
+    if previous is None or uptime < previous[1]:
+        return [None] * len(counts)
+    frame = timestamp // FRAME_CLOCKS
+    previous_frame = previous[0] // FRAME_CLOCKS
+    elapsed = ((frame - previous_frame) & FRAME_MASK) * FRAME_SECONDS
+    if not 0 < elapsed <= MAX_SAMPLE_GAP:
+        return [None] * len(counts)
+    return [((count - old) % COUNTER_MODULUS) / elapsed for old, count in zip(previous[2], counts)]
+
+
+def mask_registers(slots):
+    """slots に対応する (先頭 CH 番号, メザニン指定の引数タプル, アドレス) の一覧を返す。
+
+    Str-LRTDC 系には ["main"]、HRTDC には装着済みの "up" / "low" のリストを渡す。
+    """
+    if slots == ["main"]:
+        return [(channel, (), 0x10000000 + (channel // 32 << 20))
+                for channel in range(0, 128, 32)]
+    return [(0 if slot == "up" else 32, (slot,), 0x2040) for slot in slots]
+
+
+async def update_mask(host, slots, channels, masked, *, replacement=None, unmask_channels=()):
+    """host の channels を masked=True でマスクし、False で解除する。
+
+    slots は mask_registers と同じ形式。CH 番号は本体 0–127、HRTDC 上 0–31、下 32–63。
+    変更値を読み戻し、現在マスクされている CH 番号の一覧を返す。
+    unmask_channels は同じ読み書きで解除するチャンネル。
+    replacement=(先頭 CH, 32 bit マスク値) は指定レジスタを一括設定する。
+    channels=[] かつ replacement=None なら読み出しのみ。読み戻し不一致は ConnectionError。
+    複数レジスタを更新する途中で失敗した場合、先に成功した変更は機器に残る。
+    """
+    result = []
+    with connect(host) as board:
+        for first, slot, address in mask_registers(slots):
+            read = board.read_mzn_register if slot else board.read_register
+            write = board.write_mzn_register if slot else board.write_register
+            bits = sum(1 << (channel - first) for channel in channels if first <= channel < first + 32)
+            value = await read(*slot, address, 4)
+            clear = sum(1 << (channel - first) for channel in unmask_channels if first <= channel < first + 32)
+            target = (value | bits if masked else value & ~bits) & ~clear
+            if replacement is not None and first == replacement[0]:
+                target = replacement[1]
+            if value != target:
+                await write(*slot, address, target, 4)
+                value = await read(*slot, address, 4)
+                if value != target:
+                    raise ConnectionError(f"CH {first}–{first + 31}: TDC マスクの読み戻し不一致")
+            result.extend(first + bit for bit in range(32) if value & (1 << bit))
+    return result
+
+
+def validate_mzn_slots(slots):
+    """HRTDC 初期化の対象を検証し、スロットのタプルを返す。"""
+    slots = tuple(slots)
+    if not slots or any(slot not in SLOT_BITS for slot in slots) or len(set(slots)) != len(slots):
+        raise ValueError('初期化には "up" または "low" を重複なしで指定してください')
+    return slots
+
+
+async def initialize(host, slots):
+    """host の HRTDC をリセットし、指定スロットを初期化する。
+
+    slots は装着済みの "up" / "low" のリスト。例えば await initialize(host, ["up"])。
+    本体、メザニン、TDC 制御レジスタの順に準備し、DDR と LUT を初期化する。
+    取得中のボードへの個別操作やスケーラー読み出しと並行して呼ばない。
+    {slot: {"ddr": bool, "lut": bool}} を返す。通信失敗時は ConnectionError。
+    """
+    slots = validate_mzn_slots(slots)
+    with connect(host) as board:
+        await board.gen_user_reset()
+        for slot in slots:
+            await board.gen_mzn_userreset(slot)
+        for slot in slots:
+            await board.write_mzn_register(slot, 0x2010, 0, 1)
+        return await board.initialize(slots)
