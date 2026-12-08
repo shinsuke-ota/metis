@@ -6,6 +6,7 @@ const props = defineProps({ client: { type: Object, required: true } });
 const data = ref({});
 const host = ref('');
 const mezzanine = ref('up');
+const scalerInterval = ref(null);
 const tab = ref('Scalers');
 const slot = ref('all');
 const maskDraft = ref(new Map());
@@ -58,6 +59,10 @@ async function request(operation, parameters) {
     }
     if (operation === 'initialize' && data.value.initialization?.id !== result.id) {
       data.value = {...data.value, initialization: result};
+    }
+    if (operation === 'set_scaler_interval') {
+      data.value = {...data.value, scaler_interval: result.scaler_interval};
+      scalerInterval.value = null;
     }
     if (operation === 'read_sync') sync.value = result.report;
     if (Array.isArray(result.masked_channels)) {
@@ -157,6 +162,15 @@ onUnmounted(() => stop?.());
         <h3>フリーラン入力レート</h3>
         <span>全入力合計 <b>{{ online ? rateLabel(total) : '—' }}</b></span>
         <span v-if="online && maximum > 0">横棒の上限 {{ rateLabel(maximum) }}</span>
+        <form @submit.prevent="request('set_scaler_interval', {seconds: scalerInterval})">
+          <label>更新周期 (秒)
+            <input type="number" min="1" max="60" step="any" required
+                   :value="scalerInterval ?? data.scaler_interval ?? 1"
+                   @input="scalerInterval = $event.target.valueAsNumber"
+                   style="width:4.5em" :disabled="busy || !data.connected">
+          </label>
+          <button type="submit" :disabled="busy || !data.connected || !(scalerInterval >= 1 && scalerInterval <= 60)">設定</button>
+        </form>
         <label v-if="data.firmware === 'Str-HRTDC' && groups.length !== 0">
           メザニン
           <select v-model="slot">
@@ -167,7 +181,11 @@ onUnmounted(() => stop?.());
         </label>
       </div>
       <p v-if="!online || !groups.length">スケーラーデータを待っています。</p>
-      <div v-else class="amaneq-scaler-grid">
+      <p v-else-if="total == null" role="status">
+        {{ Object.values(data.scaler_frames ?? {}).some(sample => sample.delta === 0)
+          ? 'ハートビートフレーム番号の更新待ち' : '次のラッチからレートを計算します' }}
+      </p>
+      <div v-if="online && groups.length" class="amaneq-scaler-grid">
         <table v-for="group in groups" :key="group.first" class="amaneq-scaler">
           <caption>CH {{ group.first }}–{{ group.first + 31 }} <span v-if="group.label">· {{ group.label }}</span></caption>
           <thead>

@@ -13,11 +13,8 @@ FIRMWARE = {0x60C4: "Str-LRTDC", 0x61C4: "Str-LRTDC-10G", 0xC480: "Str-HRTDC"}
 HRTDC = 0xC480
 SYSTEM_WORDS = 18
 COUNTER_MODULUS = 1 << 32
-FRAME_CLOCKS = 1 << 16
-FRAME_MASK = (1 << 24) - 1
-CLOCK_HZ = 125_000_000
-FRAME_SECONDS = FRAME_CLOCKS / CLOCK_HZ
-MAX_SAMPLE_GAP = 30
+FRAME_MODULUS = 1 << 24
+FRAME_SECONDS = 524.288e-6
 
 BRIDGE = {"up": 0x30000000, "low": 0x40000000}
 SLOT_BITS = {"up": 1, "low": 2}
@@ -171,8 +168,9 @@ class Board:
         if not await read(status) & 1:
             await write(reset, 4)
             await write(reset, 0)
+        await read(latch)
         for _ in range(10):
-            if await read(latch) & 1:
+            if not await read(status) & 1:
                 return
             await asyncio.sleep(0.001)
         raise ConnectionError("スケーラーをラッチできませんでした")
@@ -180,7 +178,7 @@ class Board:
     async def read_scr(self):
         """Str-LRTDC 系本体のフリーランスケーラー 128 ch をラッチして読む。
 
-        戻り値は (125 MHz のラッチ時刻, 稼働時間カウンタの生値, CH 0–127 の積算値)。
+        戻り値は (24 bit ハートビートフレーム番号, 稼働時間カウンタの生値, CH 0–127 の積算値)。
         通信失敗やスケーラーデータ異常時は ConnectionError。
         """
         size = await self.read_register(0x80200000)
@@ -194,7 +192,7 @@ class Board:
     async def read_mzn_scr(self, slot):
         """HRTDC の slot（"up" または "low"）のフリーランスケーラー 32 ch を読む。
 
-        戻り値は (125 MHz のラッチ時刻, 稼働時間カウンタの生値, スロット内 CH 0–31 の積算値)。
+        戻り値は (24 bit ハートビートフレーム番号, 稼働時間カウンタの生値, スロット内 CH 0–31 の積算値)。
         通信失敗やスケーラーデータ異常時は ConnectionError。
         """
         read = partial(self.read_mzn_register, slot)
@@ -290,14 +288,14 @@ def validate_scaler_size(words, channels):
 
 
 def scaler_sample(words):
-    """検証済みのスケーラーワード列から (ラッチ時刻, 稼働時間, 積算値列) を取り出す。
+    """検証済みのスケーラーワード列から (フレーム番号, 稼働時間, 積算値列) を取り出す。
 
-    ラッチ時刻は 125 MHz の 40 bit カウンタ。時刻フィールドが範囲外なら ConnectionError。
+    AMANEQ のシステム情報の第2ワードがハートビートフレーム番号。
     """
     fine, frame, uptime = words[:3]
-    if fine >= 1 << 16 or frame >= 1 << 24:
+    if fine >= 1 << 16 or frame >= FRAME_MODULUS:
         raise ConnectionError("スケーラーのラッチ時刻が不正です")
-    return (frame << 16) | fine, uptime, words[SYSTEM_WORDS:]
+    return frame, uptime, words[SYSTEM_WORDS:]
 
 
 async def get_version(host):
@@ -331,20 +329,24 @@ async def read_scaler(host, slot):
         return await board.read_mzn_scr(slot)
 
 
-def channel_rates(previous, current):
-    """同一スケーラーの previous と current の差分をチャンネルごとの Hz に換算する。
+def frame_delta(previous, current):
+    if previous is None:
+        return None
+    previous_frame, previous_uptime, _ = previous
+    frame, uptime, _ = current
+    # The real-time counter also wraps. A large backward jump indicates a reset.
+    if (uptime - previous_uptime) % COUNTER_MODULUS >= COUNTER_MODULUS // 2:
+        return None
+    return (frame - previous_frame) % FRAME_MODULUS
 
-    サンプルは read_scaler の戻り値。24 bit ハートビートフレーム番号と 32 bit 積算値の周回を補正する。
-    前回値が None、稼働時間が減少、または時刻差が有効範囲外なら各 ch に None を返す。
-    """
-    timestamp, uptime, counts = current
-    if previous is None or uptime < previous[1]:
+
+def channel_rates(previous, current):
+    """同じメザニンの連続サンプルから、フレーム差分を使って Hz を求める。"""
+    counts = current[2]
+    frames = frame_delta(previous, current)
+    if not frames:
         return [None] * len(counts)
-    frame = timestamp // FRAME_CLOCKS
-    previous_frame = previous[0] // FRAME_CLOCKS
-    elapsed = ((frame - previous_frame) & FRAME_MASK) * FRAME_SECONDS
-    if not 0 < elapsed <= MAX_SAMPLE_GAP:
-        return [None] * len(counts)
+    elapsed = frames * FRAME_SECONDS
     return [((count - old) % COUNTER_MODULUS) / elapsed for old, count in zip(previous[2], counts)]
 
 

@@ -1,6 +1,7 @@
 """AMANEQ slow control and free-running scaler monitoring."""
 import asyncio
 from ipaddress import IPv4Address
+from time import monotonic
 from uuid import uuid4
 
 from devices.base import BaseDevice, DeviceStatus
@@ -12,6 +13,9 @@ class AmaneqDevice(BaseDevice):
         super().__init__(__file__)
         self.host = ""
         self.mezzanine = "up"
+        self.scaler_interval = 1
+        self.last_poll = None
+        self.scaler_frames = {}
         self.firmware = None
         self.version = None
         self.channels = []
@@ -24,7 +28,7 @@ class AmaneqDevice(BaseDevice):
         self.lock = asyncio.Lock()
 
     def settings(self):
-        return {"host": self.host, "mezzanine": self.mezzanine}
+        return {"host": self.host, "mezzanine": self.mezzanine, "scaler_interval": self.scaler_interval}
 
     def restore_settings(self, settings):
         host = settings.get("host", "").strip()
@@ -33,6 +37,7 @@ class AmaneqDevice(BaseDevice):
             raise ValueError("メザニンは up、low、both のいずれかです")
         self.host = str(IPv4Address(host)) if host else ""
         self.mezzanine = mezzanine
+        self.scaler_interval = settings.get("scaler_interval", 1)
 
     def slots(self):
         if self.firmware == driver.HRTDC:
@@ -40,7 +45,8 @@ class AmaneqDevice(BaseDevice):
         return ["main"] if self.firmware in driver.FIRMWARE else []
 
     def tick(self):
-        if self.host and not self.busy() and (self.poll_task is None or self.poll_task.done()):
+        if (self.host and not self.busy() and (self.poll_task is None or self.poll_task.done())
+            and (self.last_poll is None or monotonic() - self.last_poll >= self.scaler_interval)):
             self.poll_task = asyncio.create_task(self.poll())
 
     def busy(self):
@@ -58,6 +64,7 @@ class AmaneqDevice(BaseDevice):
         async with self.lock:
             if self.busy() or not self.host:
                 return
+            self.last_poll = monotonic()
             try:
                 firmware, version = await driver.get_version(self.host)
                 if (firmware, version) != (self.firmware, self.version):
@@ -66,18 +73,22 @@ class AmaneqDevice(BaseDevice):
                 self.firmware, self.version = firmware, version
                 channels = []
                 samples = {}
+                frames = {}
                 for slot in self.slots():
                     sample = await driver.read_scaler(self.host, slot)
-                    rates = driver.channel_rates(self.previous.get(slot), sample)
+                    previous = self.previous.get(slot)
+                    rates = driver.channel_rates(previous, sample)
+                    frames[slot] = {"frame": sample[0], "delta": driver.frame_delta(previous, sample)}
                     first = 32 if slot == "low" else 0
                     channels.extend({"channel": i, "slot": slot, "count": count, "rate": rate}
                                     for i, (count, rate) in enumerate(zip(sample[2], rates), first))
                     samples[slot] = sample
-                self.previous, self.channels = samples, channels
+                self.previous, self.channels, self.scaler_frames = samples, channels, frames
                 self.error = ""
             except ConnectionError as exc:
                 self.previous.clear()
                 self.channels = []
+                self.scaler_frames = {}
                 self.error = str(exc)
 
     async def initialize(self):
@@ -96,6 +107,7 @@ class AmaneqDevice(BaseDevice):
             finally:
                 self.previous.clear()
                 self.channels = []
+                self.scaler_frames = {}
                 self.mask = None
 
     async def operate(self, name, parameters):
@@ -116,10 +128,19 @@ class AmaneqDevice(BaseDevice):
             if name == "configure" and set(parameters) == {"host", "mezzanine"}:
                 if not isinstance(parameters["host"], str):
                     raise ValueError("IPv4 アドレスを指定してください")
-                self.restore_settings(parameters)
+                self.restore_settings({**parameters, "scaler_interval": self.scaler_interval})
+                self.last_poll = None
+                self.scaler_frames = {}
                 self.previous.clear()
                 self.channels, self.firmware, self.version, self.mask = [], None, None, None
                 self.error, self.job = "", None
+                return self.settings()
+
+            if name == "set_scaler_interval" and set(parameters) == {"seconds"}:
+                seconds = parameters["seconds"]
+                if type(seconds) not in (int, float) or not 1 <= seconds <= 60:
+                    raise ValueError("更新周期は 1〜60 秒で指定してください")
+                self.scaler_interval = seconds
                 return self.settings()
 
             if name == "read_sync" and not parameters:
@@ -172,7 +193,7 @@ class AmaneqDevice(BaseDevice):
         return {"amaneq": {**self.settings(), "firmware": driver.FIRMWARE.get(self.firmware),
                            "firmware_id": self.firmware, "version": self.version,
                            "online": self.firmware is not None and not self.error, "error": self.error,
-                           "channels": self.channels, "masked_channels": self.mask, "initialization": self.job}}
+                           "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job}}
 
     def status(self):
         if self.firmware is None or self.error:
