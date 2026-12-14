@@ -2,10 +2,12 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
 import uuid
+from collections import deque
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +18,9 @@ import websockets
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+import protocol
+from protocol import ProtocolError
 from devices.base import DeviceStatus
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
@@ -24,6 +28,12 @@ from monitor_history import SQLiteMonitorHistory, sample_identity
 
 ROOT = Path(__file__).resolve().parent
 METIS_VERSION = "0.1.0"
+log = logging.getLogger("metis.node")
+DEFAULT_REQUEST_TIMEOUT = 5.0
+MAX_REQUEST_TIMEOUT = 3600.0
+# Each hop gives its child slightly less time than it waits itself, so that the
+# node nearest the failure reports it instead of every ancestor timing out at once.
+HOP_MARGIN = 0.2
 DB_PATH = Path(os.getenv("NODE_DB", "node.sqlite3"))
 MANAGEMENT_PLUGINS = tuple(name for name, factory in PLUGINS.items()
                            if getattr(factory, "management_plugin", False))
@@ -50,6 +60,7 @@ def load_config():
         "monitor_db": os.getenv("NODE_MONITOR_DB", ""),
         "monitor_mode": os.getenv("NODE_MONITOR_MODE", "change"),
         "monitor_interval": os.getenv("NODE_MONITOR_INTERVAL", "60"),
+        "request_timeout": os.getenv("NODE_REQUEST_TIMEOUT", str(DEFAULT_REQUEST_TIMEOUT)),
     }
     config = {key: values.get(key, default) for key, default in defaults.items()}
     config.update(device_instances=json.loads(values.get("device_instances", "[]")),
@@ -89,7 +100,7 @@ def make_device(name, instance):
 def validate_config(values, current):
     node_id = values.node_id.strip()
     parent_ws = values.parent_ws.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", node_id):
+    if not re.fullmatch(protocol.NODE_ID_PATTERN, node_id):
         raise HTTPException(422, "node_id must contain 1–100 letters, digits, _ or -")
     if values.device_plugin not in ("", *PLUGINS):
         raise HTTPException(422, "unknown device plugin")
@@ -98,7 +109,7 @@ def validate_config(values, current):
         if parsed.scheme not in ("ws", "wss") or not parsed.hostname or parsed.path != "/ws/children" or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise HTTPException(422, "parent_ws must be ws(s)://host[:port]/ws/children")
     history = {key: getattr(values, key) if getattr(values, key) is not None else current[key]
-               for key in ("monitor_db", "monitor_mode", "monitor_interval")}
+               for key in ("monitor_db", "monitor_mode", "monitor_interval", "request_timeout")}
     history["monitor_db"] = history["monitor_db"].strip()
     try:
         interval = float(history["monitor_interval"])
@@ -106,6 +117,8 @@ def validate_config(values, current):
         interval = 0
     if history["monitor_mode"] not in ("change", "periodic", "both") or not 0 < interval < float("inf"):
         raise HTTPException(422, "送信方式と正の送信周期を指定してください")
+    if parse_request_timeout(history["request_timeout"]) is None:
+        raise HTTPException(422, f"リクエストのタイムアウトは 0 より大きく {MAX_REQUEST_TIMEOUT:g} 秒以下で指定してください")
     if "\x00" in history["monitor_db"]:
         raise HTTPException(422, "SQLite ファイルのパスが無効です")
     instances = current["device_instances"] if values.device_instances is None else values.device_instances
@@ -134,9 +147,19 @@ def validate_config(values, current):
             "management_publication": publication, "tab_visibility": visibility, **history}
 
 
+def parse_request_timeout(value):
+    try:
+        timeout = float(value)
+    except (TypeError, ValueError):
+        return None
+    return timeout if 0 < timeout <= MAX_REQUEST_TIMEOUT else None
+
+
 class Operation(BaseModel):
     operation: str
     parameters: dict = {}
+    # Overrides the node's request_timeout for this call (seconds, end to end).
+    timeout: float | None = Field(default=None, gt=0, le=MAX_REQUEST_TIMEOUT)
 
 
 class OperationDescriptor(BaseModel):
@@ -161,6 +184,7 @@ class Configuration(BaseModel):
     monitor_db: str | None = None
     monitor_mode: str | None = None
     monitor_interval: str | None = None
+    request_timeout: str | None = None
 
 
 class Node:
@@ -172,7 +196,21 @@ class Node:
         self.children = {}  # child node ID -> WebSocket
         self.advertisements = {}  # child node ID -> visible descendant catalog
         self.parent = None
-        self.pending = {}  # request ID -> Future
+        self.parent_version = 1  # protocol version negotiated with the parent
+        self.pending = {}  # request ID -> (Future, child node ID)
+        self.request_timeout = parse_request_timeout(self.config["request_timeout"])
+        if self.request_timeout is None:
+            raise ValueError("Invalid NODE_REQUEST_TIMEOUT")
+        # Tree topology: node IDs from the root down to the parent, and the
+        # node IDs each direct child has announced below itself (itself included).
+        self.ancestors = []
+        self.child_versions = {}  # child node ID -> negotiated protocol version
+        self.child_subtrees = {}  # child node ID -> accepted node IDs
+        self.child_blocked = {}  # child node ID -> node IDs refused as duplicates
+        self.child_catalog_seq = {}  # child node ID -> last applied catalog seq
+        self.conflicts = deque(maxlen=20)
+        self.refused = set()  # children being closed for a conflict: forget their devices
+        self.upstream_error = None
         self.shutdown_event = asyncio.Event()
         self.changed = asyncio.Condition()
         self.revision = 0
@@ -233,12 +271,138 @@ class Node:
                                   "included_in_state": via is None}
         return {"node_id": self.node_id, "state": self.state,
                 "self": "healthy" if self.node_id else "unknown",
-                "device": self.device_status(), "children": children}
+                "device": self.device_status(), "children": children,
+                "topology": self.topology()}
 
-    def reconnected_via(self, device_id):
+    # ----- topology: tree-wide duplicate and loop detection -----
+
+    def topology(self):
+        return {"protocol_version": protocol.PROTOCOL_VERSION,
+                "parent_protocol_version": self.parent_version if self.parent else None,
+                "ancestors": self.ancestors, "subtree": sorted(self.subtree()),
+                "children": {child_id: {"protocol_version": self.child_versions.get(child_id, 1),
+                                        "subtree": sorted(self.child_subtrees.get(child_id, ())),
+                                        "blocked": sorted(self.child_blocked.get(child_id, ()))}
+                             for child_id in self.children},
+                "upstream_error": self.upstream_error, "conflicts": list(self.conflicts)}
+
+    def subtree(self, exclude=None):
+        ids = {self.node_id} if self.node_id else set()
+        for child_id in self.children:
+            if child_id != exclude:
+                ids |= self.child_subtrees.get(child_id, {child_id})
+        return ids
+
+    def claimed_elsewhere(self, child_id):
+        """Node IDs a child may not announce: ancestors, this node, other branches."""
+        return set(self.ancestors) | self.subtree(exclude=child_id)
+
+    def record_conflict(self, kind, node_ids, via):
+        entry = {"kind": kind, "node_ids": sorted(node_ids), "via": via,
+                 "at": datetime.now(timezone.utc).isoformat()}
+        self.conflicts.append(entry)
+        log.warning("topology %s: %s via %s", kind, ", ".join(entry["node_ids"]), via)
+
+    def hello_conflict(self, child_id, subtree):
+        """Return (close code, reason) if a child must be refused, else None."""
+        claimed = set(subtree) | {child_id}
+        own = claimed & ({self.node_id} | set(self.ancestors))
+        if own:
+            return protocol.CLOSE_LOOP, "loop or duplicate of an ancestor: " + ",".join(sorted(own))
+        taken = claimed & self.subtree()
+        if taken:
+            return protocol.CLOSE_DUPLICATE, "duplicate node ID: " + ",".join(sorted(taken))
+        return None
+
+    def blocked(self, child_id, device_id):
+        blocked = self.child_blocked.get(child_id)
+        return bool(blocked) and device_id.split(":", 1)[0] in blocked
+
+    async def send_child(self, child_id, kind, **fields):
+        ws = self.children.get(child_id)
+        version = self.child_versions.get(child_id, 1)
+        if ws is None or (version < 2 and kind not in protocol.V1_TYPES):
+            return
+        with suppress(RuntimeError, WebSocketDisconnect, OSError):
+            await ws.send_json(protocol.message(kind, version, **fields))
+
+    async def send_parent(self, kind, **fields):
+        parent = self.parent
+        if parent is None or (self.parent_version < 2 and kind not in protocol.V1_TYPES):
+            return
+        with suppress(websockets.exceptions.ConnectionClosed):
+            await parent.send(protocol.encode(kind, self.parent_version, **fields))
+
+    async def close_child(self, child_id, code, reason):
+        ws = self.children.get(child_id)
+        if ws is not None:
+            self.refused.add(child_id)
+            with suppress(RuntimeError, WebSocketDisconnect, OSError):
+                await ws.close(code=code, reason=reason[:120])
+
+    async def update_child_subtree(self, child_id, announced):
+        """Accept a child's subtree, refusing IDs already used elsewhere in the tree."""
+        announced = set(announced) | {child_id}
+        conflict = announced & self.claimed_elsewhere(child_id)
+        if child_id in conflict:
+            self.record_conflict("loop", {child_id}, child_id)
+            await self.close_child(child_id, protocol.CLOSE_LOOP, f"{child_id} is already in the tree")
+            return
+        if conflict:
+            self.record_conflict("duplicate", conflict, child_id)
+            await self.send_child(child_id, "conflict", node_ids=sorted(conflict),
+                                  reason="node ID already used elsewhere in the tree")
+        accepted = announced - conflict
+        if accepted != self.child_subtrees.get(child_id) or conflict != self.child_blocked.get(child_id, set()):
+            self.child_subtrees[child_id] = accepted
+            self.child_blocked[child_id] = conflict
+            await self.update_state()
+            await self.notify_change()
+
+    async def resolve_conflict(self, node_ids, reason=""):
+        """A parent refused these IDs: disconnect the nodes that carry them."""
+        for node_id in node_ids:
+            if node_id == self.node_id:
+                continue
+            if node_id in self.children:
+                self.record_conflict("duplicate", {node_id}, node_id)
+                await self.close_child(node_id, protocol.CLOSE_DUPLICATE,
+                                       reason or "node ID already used elsewhere in the tree")
+                continue
+            for child_id, subtree in list(self.child_subtrees.items()):
+                if node_id in subtree and child_id in self.children:
+                    await self.send_child(child_id, "conflict", node_ids=[node_id], reason=reason)
+
+    async def set_ancestors(self, path):
+        """Store the route from the root and pass it on; raise on a loop."""
+        path = list(path)
+        if path == self.ancestors:
+            return
+        self.ancestors = path
+        await self.notify_change()
+        if self.node_id and self.node_id in path:
+            raise TopologyError(f"loop: {self.node_id} is its own ancestor via {' > '.join(path)}")
+        for child_id in list(self.children):
+            overlap = self.child_subtrees.get(child_id, {child_id}) & set(path)
+            if child_id in overlap:
+                self.record_conflict("loop", {child_id}, child_id)
+                await self.close_child(child_id, protocol.CLOSE_LOOP, f"{child_id} is an ancestor")
+                continue
+            if overlap:
+                self.record_conflict("duplicate", overlap, child_id)
+                await self.resolve_conflict(overlap, "node ID used by an ancestor")
+            await self.send_child(child_id, "ancestry", path=[*path, self.node_id])
+
+    def reconnected_via(self, node_id):
+        """The connected child through which a disconnected former child is reachable."""
+        for child_id in self.children:
+            if child_id != node_id and node_id in self.child_subtrees.get(child_id, ()):
+                return child_id
+        # Version-1 children announce no subtree: fall back to their catalogs.
         for child_id, advertised in self.advertisements.items():
-            if child_id != device_id and child_id in self.children and \
-                    advertised.get(device_id, {}).get("connected"):
+            if child_id != node_id and child_id in self.children and any(
+                    info.get("connected") and (key == node_id or key.startswith(node_id + ":"))
+                    for key, info in advertised.items()):
                 return child_id
         return None
 
@@ -256,11 +420,7 @@ class Node:
         self.state = {"state": status, "reason": reason,
                       "changed_at": datetime.now(timezone.utc).isoformat()}
         await self.notify_change()
-        if self.parent:
-            try:
-                await self.parent.send(json.dumps({"type": "state", "value": self.state}))
-            except websockets.exceptions.ConnectionClosed:
-                pass
+        await self.send_parent("state", value=self.state)
 
     async def close_devices(self, devices=None):
         for device in (self.devices if devices is None else devices).values():
@@ -322,18 +482,14 @@ class Node:
             await asyncio.to_thread(self.monitor_history.append, samples)
 
     async def forward_monitors(self, device_id, values, samples):
-        if self.parent and self.published(device_id):
-            try:
-                await self.parent.send(json.dumps({"type": "monitor", "device_id": device_id,
-                                                   "monitors": values, "samples": samples}))
-            except websockets.exceptions.ConnectionClosed:
-                pass
+        if self.published(device_id):
+            await self.send_parent("monitor", device_id=device_id, monitors=values, samples=samples)
 
     async def receive_monitors(self, child_id, message):
         device_id = message.get("device_id")
         values = message.get("monitors")
         advertised = self.advertisements.get(child_id, {})
-        if device_id not in advertised or not isinstance(values, dict):
+        if device_id not in advertised or not isinstance(values, dict) or self.blocked(child_id, device_id):
             return
         samples = message.get("samples")
         samples = samples if isinstance(samples, list) else []
@@ -374,6 +530,8 @@ class Node:
         local_ids = set(devices)
         for child_id, advertised in self.advertisements.items():
             for device_id, info in advertised.items():
+                if self.blocked(child_id, device_id):
+                    continue
                 # A remembered disconnected route must not hide a live route
                 # after a device is moved under another child node.
                 if device_id not in local_ids and device_id != self.node_id and (device_id not in devices or
@@ -383,11 +541,62 @@ class Node:
 
     def route(self, device_id):
         for child_id, advertised in self.advertisements.items():
-            if device_id in advertised and advertised[device_id]["connected"] and child_id in self.children:
-                return self.children[child_id]
+            if device_id in advertised and advertised[device_id]["connected"] and child_id in self.children \
+                    and not self.blocked(child_id, device_id):
+                return child_id
         return None
 
-    async def request(self, device_id, operation, parameters):
+    # ----- catalog replication -----
+
+    @staticmethod
+    def valid_entries(devices, child_id):
+        valid = {}
+        for device_id, info in devices.items():
+            if isinstance(device_id, str) and protocol.valid_catalog_entry(info):
+                info.setdefault("monitors", {})
+                valid[device_id] = info
+            else:
+                log.warning("ignoring invalid catalog entry %r from %s", device_id, child_id)
+        return valid
+
+    async def receive_catalog(self, child_id, message):
+        """Apply a full catalog or a diff; return False if a resync is needed."""
+        if message["type"] == "catalog":
+            entries = self.valid_entries(message["devices"], child_id)
+            self.advertisements[child_id] = entries
+            self.child_catalog_seq[child_id] = message.get("seq")
+        else:
+            advertised = self.advertisements.get(child_id)
+            last = self.child_catalog_seq.get(child_id)
+            if advertised is None or last is None or message["seq"] != last + 1:
+                return False
+            patch = message.get("patch", {})
+            if any(device_id not in advertised and device_id not in message.get("upsert", {})
+                   for device_id in patch):
+                return False
+            for device_id in message.get("remove", []):
+                advertised.pop(device_id, None)
+            entries = self.valid_entries(message.get("upsert", {}), child_id)
+            advertised.update(entries)
+            for device_id, fields in patch.items():
+                if not isinstance(fields, dict):
+                    return False
+                updated = {**advertised[device_id], **fields}
+                if not protocol.valid_catalog_entry(updated):
+                    return False
+                advertised[device_id] = updated
+            self.child_catalog_seq[child_id] = message["seq"]
+        for info in entries.values():
+            if info.get("connected"):
+                await self.record_samples(info.get("samples"))
+        await self.update_state()
+        await self.notify_change()
+        await self.publish_monitors()
+        return True
+
+    # ----- operations -----
+
+    async def request(self, device_id, operation, parameters, timeout=None):
         instance = device_id.removeprefix(self.node_id + ":")
         device = self.devices.get(instance)
         if device and self.node_id and device_id == self.device_id(instance):
@@ -398,86 +607,198 @@ class Node:
                 save_config({settings_key(plugin, instance): json.dumps(settings())})
             await self.publish_monitors()
             return result
-        child = self.route(device_id)
-        if child is None:
+        child_id = self.route(device_id)
+        if child_id is None:
             raise ConnectionError("device disconnected")
+        timeout = self.request_timeout if timeout is None else min(float(timeout), MAX_REQUEST_TIMEOUT)
+        if not timeout > 0:
+            raise asyncio.TimeoutError(f"no time left to reach {device_id}")
         request_id = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
-        self.pending[request_id] = future
+        self.pending[request_id] = (future, child_id)
         try:
-            await child.send_json({"type": "request", "request_id": request_id,
-                "device_id": device_id, "operation": operation, "parameters": parameters})
-            return await asyncio.wait_for(future, 5)
+            await self.children[child_id].send_json(protocol.message(
+                "request", self.child_versions.get(child_id, 1), request_id=request_id,
+                device_id=device_id, operation=operation, parameters=parameters,
+                timeout=timeout - min(HOP_MARGIN, timeout * 0.2)))
+            try:
+                return await asyncio.wait_for(future, timeout)
+            except asyncio.TimeoutError:
+                raise asyncio.TimeoutError(f"{device_id} did not reply within {timeout:g} s") from None
         finally:
             self.pending.pop(request_id, None)
 
-    def reply(self, message):
-        future = self.pending.get(message.get("request_id"))
-        if future and not future.done():
+    def reply(self, message, sender):
+        """Resolve a pending request; only the child it was sent to may answer."""
+        future, child_id = self.pending.get(message["request_id"], (None, None))
+        if future and child_id == sender and not future.done():
             if "error" in message:
                 future.set_exception(ConnectionError(message["error"]))
             else:
-                future.set_result(message["value"])
+                future.set_result(message.get("value"))
+
+    def fail_pending(self, child_id):
+        for future, target in list(self.pending.values()):
+            if target == child_id and not future.done():
+                future.set_exception(ConnectionError(f"node {child_id} disconnected"))
 
     async def handle_request(self, message, send, *, from_parent=False):
-        response = {"type": "reply", "request_id": message["request_id"]}
+        response = {"request_id": message["request_id"]}
         try:
             if from_parent and not self.published(message["device_id"]):
                 raise ConnectionError("device unavailable")
             response["value"] = await self.request(
-                message["device_id"], message["operation"], message.get("parameters", {}))
+                message["device_id"], message["operation"], message.get("parameters", {}),
+                message.get("timeout"))
         except (ConnectionError, ValueError, asyncio.TimeoutError) as exc:
-            response["error"] = str(exc)
+            response["error"] = str(exc) or type(exc).__name__
+        except Exception as exc:  # a failing plugin must not leave the caller waiting
+            log.exception("operation %s on %s failed", message["operation"], message["device_id"])
+            response["error"] = f"{type(exc).__name__}: {exc}"
         await send(response)
+
+
+class TopologyError(Exception):
+    """This node found itself among its own ancestors."""
 
 
 node = Node()
 
 
+UPSTREAM_RETRY = 2  # seconds between reconnection attempts
+UPSTREAM_REFUSED_RETRY = 10  # after the parent refused this node (duplicate ID, loop)
+WELCOME_TIMEOUT = 3  # a parent that predates versioning never sends welcome
+
+
+def describe_close(error):
+    close = getattr(error, "rcvd", None)
+    return (close.code, close.reason) if close else (None, "")
+
+
 async def upstream():
     while True:
+        delay = UPSTREAM_RETRY
         try:
             async with websockets.connect(node.parent_ws, close_timeout=2) as connection:
-                node.parent = connection
-                await connection.send(json.dumps({"type": "hello", "node_id": node.node_id}))
-                await node.update_state()
-                await connection.send(json.dumps({"type": "state", "value": node.state}))
+                delay = await serve_parent(connection)
+        except websockets.exceptions.ConnectionClosed as error:
+            code, reason = describe_close(error)
+            if code in (protocol.CLOSE_DUPLICATE, protocol.CLOSE_LOOP, protocol.CLOSE_INCOMPATIBLE,
+                        protocol.CLOSE_INVALID_HELLO):
+                node.upstream_error = {"code": code, "reason": reason or "refused by parent",
+                                       "at": datetime.now(timezone.utc).isoformat()}
+                log.error("parent refused %s (%s): %s", node.node_id, code, reason)
+                delay = UPSTREAM_REFUSED_RETRY
+                await node.notify_change()
+        except TopologyError as error:
+            node.upstream_error = {"code": protocol.CLOSE_LOOP, "reason": str(error),
+                                   "at": datetime.now(timezone.utc).isoformat()}
+            log.error("%s", error)
+            delay = UPSTREAM_REFUSED_RETRY
+        except OSError:
+            pass
+        finally:
+            node.parent = None
+            node.parent_version = 1
+            with suppress(TopologyError):
+                await node.set_ancestors([])
+        await asyncio.sleep(delay)
 
-                async def advertise():
-                    previous = None
-                    revision = -1
-                    while True:
-                        catalog = {key: info for key, info in node.catalog().items() if node.published(key)}
-                        metadata = {key: {name: value for name, value in info.items()
-                                          if name not in ("monitors", "samples")} for key, info in catalog.items()}
-                        fingerprint = json.dumps(metadata, sort_keys=True)
-                        if fingerprint != previous:
-                            await connection.send(json.dumps({"type": "catalog", "devices": catalog}))
-                            previous = fingerprint
-                        revision = node.revision
-                        async with node.changed:
-                            await node.changed.wait_for(lambda: node.revision != revision)
 
-                task = asyncio.create_task(advertise())
-                requests = set()
-                try:
-                    async for raw in connection:
-                        message = json.loads(raw)
-                        if message.get("type") == "request":
-                            job = asyncio.create_task(node.handle_request(message, lambda reply: connection.send(json.dumps(reply)), from_parent=True))
-                            requests.add(job)
-                            job.add_done_callback(requests.discard)
-                        elif message.get("type") == "reply":
-                            node.reply(message)
-                finally:
-                    task.cancel()
-                    for job in requests:
-                        job.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
-                    node.parent = None
-        except (OSError, websockets.exceptions.ConnectionClosed):
-            await asyncio.sleep(2)
+async def serve_parent(connection):
+    """Talk to the parent over one connection; return the delay before reconnecting."""
+    hello = protocol.encode("hello", node_id=node.node_id, subtree=sorted(node.subtree()),
+                            features=list(protocol.FEATURES))
+    await connection.send(hello)
+    first = None
+    version, ancestors = 1, None
+    try:
+        raw = await asyncio.wait_for(connection.recv(), WELCOME_TIMEOUT)
+        message = protocol.decode(raw)
+        if message["type"] == "welcome":
+            version = protocol.negotiate(message.get("v", 1)) or 1
+            ancestors = message.get("path", [message["node_id"]])
+        else:
+            first = message
+    except asyncio.TimeoutError:
+        pass
+    except ProtocolError as error:
+        log.warning("invalid first message from parent: %s", error)
+    node.parent = connection
+    node.parent_version = version
+    node.upstream_error = None
+    if ancestors is not None:
+        await node.set_ancestors(ancestors)
+    await node.update_state()
+    await node.send_parent("state", value=node.state)
+    resync = asyncio.Event()
+
+    async def advertise():
+        previous = None  # catalog metadata the parent holds
+        subtree = None
+        seq = 0
+        revision = -1
+        while True:
+            if resync.is_set():
+                resync.clear()
+                previous = None
+            catalog = {key: info for key, info in node.catalog().items() if node.published(key)}
+            metadata = protocol.catalog_metadata(catalog)
+            if previous is None or version < 2:
+                if metadata != previous:
+                    seq += 1
+                    await node.send_parent("catalog", devices=catalog, seq=seq)
+            elif metadata != previous:
+                upsert, patch, remove = protocol.catalog_diff(previous, catalog)
+                seq += 1
+                await node.send_parent("catalog_delta", seq=seq, upsert=upsert, patch=patch, remove=remove)
+            previous = metadata
+            current = sorted(node.subtree())
+            if version >= 2 and current != subtree:
+                await node.send_parent("topology", subtree=current)
+                subtree = current
+            revision = node.revision
+            async with node.changed:
+                await node.changed.wait_for(lambda: node.revision != revision or resync.is_set())
+
+    task = asyncio.create_task(advertise())
+    requests = set()
+
+    async def handle(message):
+        kind = message["type"]
+        if kind == "request":
+            job = asyncio.create_task(node.handle_request(
+                message, lambda reply: node.send_parent("reply", **reply), from_parent=True))
+            requests.add(job)
+            job.add_done_callback(requests.discard)
+        elif kind == "catalog_resync":
+            resync.set()
+            await node.notify_change()
+        elif kind == "ancestry":
+            await node.set_ancestors(message["path"])
+        elif kind == "conflict":
+            await node.resolve_conflict(message["node_ids"], message.get("reason", ""))
+        # Parents never answer requests from children; other types are ignored.
+
+    try:
+        if first is not None:
+            await handle(first)
+        async for raw in connection:
+            try:
+                message = protocol.decode(raw)
+            except ProtocolError as error:
+                log.warning("ignoring message from parent: %s", error)
+                continue
+            await handle(message)
+            if task.done():
+                task.result()  # surface errors from the advertiser
+    finally:
+        task.cancel()
+        for job in requests:
+            job.cancel()
+        with suppress(asyncio.CancelledError, websockets.exceptions.ConnectionClosed):
+            await task
+    return UPSTREAM_RETRY
 
 
 @asynccontextmanager
@@ -539,6 +860,7 @@ async def put_config(values: Configuration):
     connection_changed = any(changed[key] != node.config[key] for key in ("node_id", "parent_ws"))
     timing_changed = any(changed[key] != node.config[key] for key in ("monitor_mode", "monitor_interval", "monitor_db"))
     def apply_monitor_config():
+        node.request_timeout = float(changed["request_timeout"])
         node.monitor_history = history
         node.sample_mode = changed["monitor_mode"]
         node.sample_interval = float(changed["monitor_interval"])
@@ -591,55 +913,97 @@ async def child_connection(ws: WebSocket):
     child_id = None
     jobs = set()
     try:
-        hello = json.loads(await ws.receive_text())
+        try:
+            hello = protocol.decode(await ws.receive_text())
+        except ProtocolError:
+            hello = {}
         child_id = hello.get("node_id") if hello.get("type") == "hello" else None
-        if not node.node_id or not isinstance(child_id, str) or not child_id or child_id == node.node_id or child_id in node.children:
-            await ws.close(code=1008)
+        version = protocol.negotiate(hello.get("v", 1)) if child_id else None
+        if not node.node_id or not isinstance(child_id, str) or \
+                not re.fullmatch(protocol.NODE_ID_PATTERN, child_id):
+            child_id = None
+            await ws.close(code=protocol.CLOSE_INVALID_HELLO)
+            return
+        if version is None:
+            rejected_id, child_id = child_id, None
+            await ws.close(code=protocol.CLOSE_INCOMPATIBLE,
+                           reason=f"protocol {protocol.MIN_PROTOCOL_VERSION}-{protocol.PROTOCOL_VERSION} required")
+            log.warning("refused %s: incompatible protocol %r", rejected_id, hello.get("v"))
+            return
+        announced = set(hello.get("subtree", ())) | {child_id}
+        refusal = node.hello_conflict(child_id, announced)
+        if refusal:
+            code, reason = refusal
+            node.record_conflict("loop" if code == protocol.CLOSE_LOOP else "duplicate",
+                                 announced & (node.subtree() | set(node.ancestors)), child_id)
+            child_id = None
+            await ws.close(code=code, reason=reason[:120])
             return
         node.children[child_id] = ws
+        node.child_versions[child_id] = version
+        node.child_subtrees[child_id] = announced
+        node.child_blocked[child_id] = set()
+        node.child_catalog_seq.pop(child_id, None)
         node.child_states[child_id] = {"state": "unknown", "reason": "awaiting state",
                                        "changed_at": None, "connected": True}
+        if version >= 2:
+            await node.send_child(child_id, "welcome", node_id=node.node_id,
+                                  path=[*node.ancestors, node.node_id], features=list(protocol.FEATURES))
         await node.update_state()
+        await node.notify_change()
         while True:
-            message = json.loads(await ws.receive_text())
-            if message.get("type") == "catalog":
-                advertised = message.get("devices", {})
-                if isinstance(advertised, dict):
-                    node.advertisements[child_id] = advertised
-                    for info in advertised.values():
-                        if isinstance(info, dict) and info.get("connected"):
-                            await node.record_samples(info.get("samples"))
-                    await node.update_state()
-                    await node.notify_change()
-                    await node.publish_monitors()
-            elif message.get("type") == "monitor":
+            raw = await ws.receive_text()
+            try:
+                message = protocol.decode(raw)
+            except ProtocolError as error:
+                log.warning("ignoring message from %s: %s", child_id, error)
+                continue
+            kind = message["type"]
+            if kind in ("catalog", "catalog_delta"):
+                if not await node.receive_catalog(child_id, message):
+                    log.warning("catalog from %s out of sync; requesting a full copy", child_id)
+                    await node.send_child(child_id, "catalog_resync")
+            elif kind == "topology":
+                await node.update_child_subtree(child_id, message["subtree"])
+            elif kind == "monitor":
                 await node.receive_monitors(child_id, message)
-            elif message.get("type") == "state":
-                value = message.get("value")
-                if isinstance(value, dict) and value.get("state") in STATES:
+            elif kind == "state":
+                value = message["value"]
+                if value.get("state") in STATES:
                     node.child_states[child_id] = {
                         "state": value["state"], "reason": str(value.get("reason", "")),
                         "changed_at": value.get("changed_at"), "connected": True}
                     await node.update_state()
                     await node.notify_change()
                     await node.publish_monitors()
-            elif message.get("type") == "reply":
-                node.reply(message)
-            elif message.get("type") == "request":
-                job = asyncio.create_task(node.handle_request(message, ws.send_json))
+            elif kind == "reply":
+                node.reply(message, child_id)
+            elif kind == "request":
+                job = asyncio.create_task(node.handle_request(
+                    message, lambda reply, child_id=child_id: node.send_child(child_id, "reply", **reply)))
                 jobs.add(job)
                 job.add_done_callback(jobs.discard)
-    except (WebSocketDisconnect, ValueError, KeyError):
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         for job in jobs:
             job.cancel()
         if child_id and node.children.get(child_id) is ws:
             node.children.pop(child_id)
-            for info in node.advertisements.get(child_id, {}).values():
-                info["connected"] = False
-                info["state"] = "unknown"
-            node.child_states[child_id] = {**node.child_states[child_id], "connected": False}
+            node.fail_pending(child_id)
+            node.child_subtrees.pop(child_id, None)
+            node.child_blocked.pop(child_id, None)
+            node.child_catalog_seq.pop(child_id, None)
+            if child_id in node.refused:
+                # A refused node never belonged here; do not remember its route.
+                node.refused.discard(child_id)
+                node.advertisements.pop(child_id, None)
+                node.child_states.pop(child_id, None)
+            else:
+                for info in node.advertisements.get(child_id, {}).values():
+                    info["connected"] = False
+                    info["state"] = "unknown"
+                node.child_states[child_id] = {**node.child_states[child_id], "connected": False}
             await node.update_state()
             await node.notify_change()
             await node.publish_monitors()
@@ -702,10 +1066,12 @@ async def list_operations(device_id: str):
 @app.post("/api/devices/{device_id}/operations")
 async def operate(device_id: str, request: Operation):
     try:
-        return await node.request(device_id, request.operation, request.parameters)
+        return await node.request(device_id, request.operation, request.parameters, request.timeout)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    except (ConnectionError, asyncio.TimeoutError, RuntimeError, WebSocketDisconnect) as exc:
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(504, str(exc) or "operation timed out") from None
+    except (ConnectionError, RuntimeError, WebSocketDisconnect) as exc:
         raise HTTPException(503, str(exc)) from None
 
 

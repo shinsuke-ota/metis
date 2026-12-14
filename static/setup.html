@@ -36,6 +36,11 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 </select></label>
 <label>送信周期（秒） <input name="monitor_interval" type="number" min="0.001" step="any" required></label>
 </fieldset>
+<fieldset>
+<legend>ノード間通信</legend>
+<label>操作のタイムアウト（秒） <input name="request_timeout" type="number" min="0.001" max="3600" step="any" required></label>
+<p>このノードから下位ノードへ転送する操作の応答待ち時間です。経由するノードごとに少しずつ短くして転送します。API では <code>timeout</code> で操作ごとに指定できます。</p>
+</fieldset>
 <button type="submit">設定を保存</button>
 </form><p id="message" role="status"></p><p><a href="/">デバイス画面へ</a></p></main>
 <script type="module">
@@ -97,7 +102,7 @@ async function load() {
       form.elements.device_plugin.append(option);
     }
     form.elements.device_plugin.value = data.device_plugin;
-    for (const key of ['monitor_db', 'monitor_mode', 'monitor_interval']) {
+    for (const key of ['monitor_db', 'monitor_mode', 'monitor_interval', 'request_timeout']) {
       form.elements[key].value = data[key];
     }
     const catalog = await fetch('/api/devices', {cache: 'no-store'});
