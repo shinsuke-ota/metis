@@ -633,7 +633,8 @@ class Node:
         future, child_id = self.pending.get(message["request_id"], (None, None))
         if future and child_id == sender and not future.done():
             if "error" in message:
-                future.set_exception(ConnectionError(message["error"]))
+                error = asyncio.TimeoutError if message.get("error_kind") == "timeout" else ConnectionError
+                future.set_exception(error(message["error"]))
             else:
                 future.set_result(message.get("value"))
 
@@ -650,7 +651,10 @@ class Node:
             response["value"] = await self.request(
                 message["device_id"], message["operation"], message.get("parameters", {}),
                 message.get("timeout"))
-        except (ConnectionError, ValueError, asyncio.TimeoutError) as exc:
+        except asyncio.TimeoutError as exc:
+            response["error"] = str(exc) or "operation timed out"
+            response["error_kind"] = "timeout"
+        except (ConnectionError, ValueError) as exc:
             response["error"] = str(exc) or type(exc).__name__
         except Exception as exc:  # a failing plugin must not leave the caller waiting
             log.exception("operation %s on %s failed", message["operation"], message["device_id"])

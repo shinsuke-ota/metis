@@ -10,7 +10,8 @@ so the child keeps speaking version 1 (full catalogs, no topology messages).
 Version history
   1  hello, catalog (full), monitor, state, request, reply  (no ``v`` field)
   2  ``v`` on every message, welcome, topology, ancestry, conflict,
-     catalog_delta, catalog_resync, request ``timeout``
+     catalog_delta, catalog_resync, request ``timeout``, reply ``error_kind``
+     (``timeout`` keeps a downstream timeout distinct from a lost connection)
 """
 import json
 from numbers import Real
@@ -81,7 +82,8 @@ SCHEMAS = {
     "request": ({"request_id": _non_empty_string, "device_id": _non_empty_string,
                  "operation": _string},
                 {"parameters": _dict, "timeout": _number}),
-    "reply": ({"request_id": _non_empty_string}, {"value": _any, "error": _string}),
+    "reply": ({"request_id": _non_empty_string},
+              {"value": _any, "error": _string, "error_kind": _string}),
 }
 
 # The only message types a version-1 peer understands.
@@ -101,7 +103,7 @@ def validate(message):
     if not isinstance(message, dict):
         raise ProtocolError("message must be a JSON object")
     kind = message.get("type")
-    if kind not in SCHEMAS:
+    if not isinstance(kind, str) or kind not in SCHEMAS:
         raise ProtocolError(f"unknown message type {kind!r}")
     version = message.get("v", 1)
     if not _non_negative_int(version) or not MIN_PROTOCOL_VERSION <= version:
@@ -138,6 +140,7 @@ def message(kind, version=PROTOCOL_VERSION, **fields):
         if kind not in V1_TYPES:
             raise ProtocolError(f"{kind} cannot be sent to a version-1 peer")
         fields.pop("timeout", None)
+        fields.pop("error_kind", None)
         if kind == "hello":
             fields = {"node_id": fields["node_id"]}
         if kind == "catalog":

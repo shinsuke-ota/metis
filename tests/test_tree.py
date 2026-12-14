@@ -290,3 +290,21 @@ def test_child_falls_back_to_v1_with_an_old_parent(nodes):
     later = received[1:]
     assert all("v" not in m and m["type"] in protocol.V1_TYPES for m in later)
     assert not any(m["type"] == "catalog_delta" for m in later)
+
+
+def test_timeout_behind_an_intermediate_node_is_reported_as_timeout(nodes):
+    a = nodes("A", node_id="A")
+    b = nodes("B", node_id="B", parent_ws=a.ws)
+    entry = {"id": "S:dev", "connected": True, "state": "healthy",
+             "plugin": {"entry": "dev.js", "revision": "r"}, "assets": {"dev.js": ""}, "monitors": {}}
+
+    async def scenario():
+        async with websockets.connect(b.ws) as ws:  # a device node that never answers
+            await ws.send(protocol.encode("hello", node_id="S", subtree=["S"]))
+            await ws.recv()
+            await ws.send(protocol.encode("catalog", devices={"S:dev": entry}, seq=1))
+            await asyncio.to_thread(wait_for, lambda: "S:dev" in a.devices())
+            status, body = await asyncio.to_thread(
+                http, "POST", a.url + "/api/devices/S:dev/operations", {"operation": "x", "timeout": 1})
+            assert status == 504, body
+    run(scenario())

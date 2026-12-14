@@ -25,6 +25,7 @@ def test_v1_messages_without_version_are_accepted():
     '{"type":"request","v":2,"request_id":"r","device_id":"D:x","operation":"o","timeout":"5"}',
     '{"type":"topology","subtree":["A"]}',  # version-2 type without v
     '{"type":"catalog_delta","v":2,"seq":-1}',
+    '{"type":[],"v":2}', '{"type":{},"v":2}', '{"type":null}',
 ])
 def test_invalid_messages_are_rejected(raw):
     with pytest.raises(ProtocolError):
@@ -40,6 +41,8 @@ def test_messages_for_v1_peers_drop_v2_fields():
     request = protocol.message("request", 1, request_id="r", device_id="D:x", operation="o",
                                parameters={}, timeout=3)
     assert "v" not in request and "timeout" not in request
+    reply = protocol.message("reply", 1, request_id="r", error="late", error_kind="timeout")
+    assert reply == {"type": "reply", "request_id": "r", "error": "late"}
     hello = protocol.message("hello", 1, node_id="D", subtree=["D"])
     assert hello == {"type": "hello", "node_id": "D"}
     with pytest.raises(ProtocolError):
