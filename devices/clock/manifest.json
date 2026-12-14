@@ -1,1 +1,9 @@
-{"plugin_id":"clock","version":"0.1.0","title":"エッジの時刻","entry":"clock.js"}
+{
+  "plugin_id": "clock",
+  "version": "0.1.0",
+  "title": "エッジの時刻",
+  "entry": "clock.js",
+  "operations": {
+    "get_time": {"description": "現在時刻を取得", "parameters": {"type": "object", "properties": {}, "required": []}}
+  }
+}

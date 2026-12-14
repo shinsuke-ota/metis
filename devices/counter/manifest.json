@@ -1,1 +1,10 @@
-{"plugin_id":"counter","version":"0.1.0","title":"Counter","entry":"counter.js"}
+{
+  "plugin_id": "counter",
+  "version": "0.1.0",
+  "title": "Counter",
+  "entry": "counter.js",
+  "operations": {
+    "set_rate": {"description": "増加レートを設定（counts/s）", "parameters": {"type": "object", "properties": {"rate": {"type": "number", "minimum": 0, "maximum": 1000}}, "required": ["rate"]}},
+    "reset": {"description": "積算カウントをゼロにする", "parameters": {"type": "object", "properties": {}, "required": []}}
+  }
+}
