@@ -1,0 +1,4 @@
+{"scenario": "relay crash", "victim": "B", "signal": "kill", "outage_s": 5, "sink_sees_disconnect_s": 0.01, "visible_again_after_restart_s": 1.01, "missing_count_samples": 6, "sink_reconnections": 0}
+{"scenario": "relay graceful stop", "victim": "B", "signal": "term", "outage_s": 5, "sink_sees_disconnect_s": 0.17, "visible_again_after_restart_s": 1.02, "missing_count_samples": 6, "sink_reconnections": 0}
+{"scenario": "parent crash", "victim": "A", "signal": "kill", "outage_s": 5, "sink_sees_disconnect_s": 0.01, "visible_again_after_restart_s": 1.01, "missing_count_samples": 6, "sink_reconnections": 1}
+{"scenario": "relay hang (SIGSTOP)", "victim": "B", "signal": "stop", "outage_s": 60, "sink_sees_disconnect_s": 36.99, "visible_again_after_restart_s": 2.01, "missing_count_samples": 63, "sink_reconnections": 0}

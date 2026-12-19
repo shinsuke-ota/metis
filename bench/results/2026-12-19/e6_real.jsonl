@@ -1,0 +1,2 @@
+{"real_leaves": 8, "instances_each": 25, "devices": 200, "delivered_per_s": 200.0, "root_cpu_pct": 6.3, "leaf_cpu_pct_mean": 0.3, "lat_p50_ms": 4.8, "lat_p99_ms": 9.76, "root_rss_MB": 57, "leaf_rss_MB": 54}
+{"real_leaves": 20, "instances_each": 10, "devices": 200, "delivered_per_s": 200.0, "root_cpu_pct": 12.7, "leaf_cpu_pct_mean": 0.2, "lat_p50_ms": 3.34, "lat_p99_ms": 5.95, "root_rss_MB": 57, "leaf_rss_MB": 52}
