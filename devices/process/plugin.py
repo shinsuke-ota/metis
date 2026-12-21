@@ -255,8 +255,7 @@ class ProcessDevice(BaseDevice):
             await self.note("stop", name, f"SIGTERM → PID {pid}")
             deadline = asyncio.get_running_loop().time() + STOP_TIMEOUT
             while asyncio.get_running_loop().time() < deadline:
-                popen = info.get("popen")
-                if (popen.poll() is not None) if popen else not alive(pid):
+                if not self.group_alive(info):
                     return
                 await asyncio.sleep(0.2)
             try:
@@ -268,6 +267,20 @@ class ProcessDevice(BaseDevice):
         finally:
             self.tick()
             self.stopping.pop(name, None)
+
+    @staticmethod
+    def group_alive(info):
+        """True while any process of the program's group remains, not just its leader."""
+        popen = info.get("popen")
+        if popen is not None:
+            popen.poll()  # reap the leader so its zombie does not keep the group alive
+        try:
+            os.killpg(info["pid"], 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
 
     def tail(self, name, lines):
         path = self.log_path(name)
@@ -289,7 +302,7 @@ class ProcessDevice(BaseDevice):
             finished = self.finished.get(name, {})
             processes.append({
                 "name": name, "label": definition["label"], "command": definition["command"],
-                "cwd": definition["cwd"], "running": running is not None,
+                "cwd": definition["cwd"], "env": definition["env"], "running": running is not None,
                 "pid": running["pid"] if running else None,
                 "started_at": running["started_at"] if running else None,
                 "adopted": bool(running) and "popen" not in running,

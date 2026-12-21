@@ -38,7 +38,7 @@ function state(item) {
 const stateLabel = { stopping: '停止中…', running: '実行中', crashed: '異常終了', stopped: '停止' };
 
 function startEdit() {
-  draft.value = JSON.stringify(data.value.processes.map(({ name, label, command, cwd }) => ({ name, label, command, cwd })), null, 2);
+  draft.value = JSON.stringify(data.value.processes.map(({ name, label, command, cwd, env }) => ({ name, label, command, cwd, env })), null, 2);
   editing.value = true;
 }
 
@@ -124,7 +124,7 @@ onUnmounted(() => unsubscribe?.());
       <pre>{{ logText }}</pre>
     </div>
     <div v-if="editing">
-      <p class="note">name（英数字）、command（実行ファイルの絶対パスと引数の配列）、cwd（任意）、label（任意）を並べた JSON です。
+      <p class="note">name（英数字）、command（実行ファイルの絶対パスと引数の配列）、cwd（任意）、label（任意）、env（任意の環境変数）を並べた JSON です。
         実行できるのは {{ data.allowed_dirs.length ? data.allowed_dirs.join(', ') : '（未設定：このホストの METIS_PROCESS_ALLOWED_DIRS を設定してください）' }} の中のファイルだけです。</p>
       <textarea v-model="draft" rows="12" spellcheck="false"></textarea>
       <div class="row">

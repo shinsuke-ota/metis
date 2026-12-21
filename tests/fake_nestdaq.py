@@ -54,7 +54,7 @@ async def transition(client, metrics, instance, command, delay, ttl):
         instance.state = "GONE"
 
 
-async def main(url, metrics_url, services, delay, ttl, stuck):
+async def main(url, metrics_url, services, delay, ttl, stuck, vanish=frozenset()):
     client = aioredis.Redis.from_url(url, decode_responses=True)
     metrics = aioredis.Redis.from_url(metrics_url or url, decode_responses=True)
     instances = [Instance(service, index) for service, count in services for index in range(count)]
@@ -94,6 +94,9 @@ async def main(url, metrics_url, services, delay, ttl, stuck):
             for instance in instances:
                 if instance.id in stuck:
                     continue
+                if instance.id in vanish:  # dies on its first command
+                    asyncio.create_task(transition(client, metrics, instance, "END", delay, ttl))
+                    continue
                 if "all" in services_wanted or (instance.service in services_wanted and (
                         "all" in instances_wanted or f"{instance.service}:{instance.id}" in instances_wanted)):
                     asyncio.create_task(transition(client, metrics, instance, command["value"], delay, ttl))
@@ -108,7 +111,8 @@ if __name__ == "__main__":
     parser.add_argument("--delay", type=float, default=0.05, help="seconds per state transition")
     parser.add_argument("--ttl", type=int, default=10)
     parser.add_argument("--stuck", action="append", default=[], help="instance id that ignores commands")
+    parser.add_argument("--vanish", action="append", default=[], help="instance id that exits on its first command")
     parser.add_argument("services", nargs="+", help="Service=count")
     args = parser.parse_args()
     wanted = [(name, int(count)) for name, _, count in (item.partition("=") for item in args.services)]
-    asyncio.run(main(args.redis, args.metrics, wanted, args.delay, args.ttl, set(args.stuck)))
+    asyncio.run(main(args.redis, args.metrics, wanted, args.delay, args.ttl, set(args.stuck), set(args.vanish)))

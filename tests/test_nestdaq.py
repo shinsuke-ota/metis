@@ -30,11 +30,13 @@ def redis_url(tmp_path):
 def fake(redis_url):
     processes = []
 
-    def start(*services, stuck=()):
+    def start(*services, stuck=(), vanish=()):
         command = [sys.executable, "tests/fake_nestdaq.py", "--redis", redis_url + "/0",
                    "--metrics", redis_url + "/1", *services]
         for name in stuck:
             command += ["--stuck", name]
+        for name in vanish:
+            command += ["--vanish", name]
         process = subprocess.Popen(command, cwd=ROOT)
         processes.append(process)
         return process
@@ -123,6 +125,15 @@ def test_stuck_process_fails_the_job_without_retry(daq, fake):
     published = [entry for entry in http("GET", daq.url + "/api/operation-log")[1]
                  if entry["operation"] == "publish"]
     assert len(published) == 1  # CONNECT only, no retry
+
+
+def test_process_that_dies_mid_job_fails_it(daq, fake):
+    fake("Sampler=2", "Sink=1", vanish=["Sampler-1"])
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}, "Sink": {"IDLE": 1}})
+    assert operate(daq, "start_run")[0] == 200
+    job = wait_for(lambda: monitor(daq)["job"] if monitor(daq)["job"]["status"] != "running" else None, timeout=20)
+    assert job["status"] == "failed"
+    assert "いなくなりました: Sampler:Sampler-1" in job["message"]
 
 
 def test_run_number_and_topology_editing(daq, fake):

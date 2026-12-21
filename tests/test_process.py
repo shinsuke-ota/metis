@@ -1,6 +1,7 @@
 """Process plugin: start, stop, crash detection and adoption across a node restart."""
 import json
 import os
+import time
 import urllib.request
 
 import pytest
@@ -31,11 +32,14 @@ def programs(tmp_path, monkeypatch):
     crash = bin_dir / "crash.sh"
     crash.write_text("#!/bin/sh\necho bye\nsleep 1\nexit 3\n")
     crash.chmod(0o755)
+    launcher = bin_dir / "launcher.sh"
+    launcher.write_text("#!/bin/sh\nsh -c 'trap \"\" TERM; while :; do sleep 0.1; done' &\necho $! > child.pid\nwait\n")
+    launcher.chmod(0o755)
     outside = tmp_path / "outside.sh"
     outside.write_text("#!/bin/sh\nexit 0\n")
     outside.chmod(0o755)
     monkeypatch.setenv("METIS_PROCESS_ALLOWED_DIRS", str(bin_dir))
-    return {"worker": str(worker), "crash": str(crash), "outside": str(outside)}
+    return {"worker": str(worker), "crash": str(crash), "outside": str(outside), "launcher": str(launcher)}
 
 
 def start_node(tmp_path):
@@ -82,5 +86,28 @@ def test_start_stop_crash_and_adoption(tmp_path, programs):
             wait_for(lambda: os.kill(pid, 0))
         log = http("GET", node.url + "/api/operation-log")[1]
         assert [entry["operation"] for entry in log if entry["kind"] == "action"][:1] == ["stop"]
+    finally:
+        node.stop()
+
+
+def test_stop_waits_for_the_whole_process_group(tmp_path, programs):
+    node = start_node(tmp_path)
+    try:
+        assert operate(node, "configure", processes=[
+            {"name": "launch", "command": [programs["launcher"]], "cwd": str(tmp_path),
+             "env": {"NESTDAQ_TEST": "1"}}])[0] == 200
+        assert monitor(node)["launch"]["env"] == {"NESTDAQ_TEST": "1"}
+        assert operate(node, "start", name="launch")[0] == 200
+        child = int(wait_for(lambda: (tmp_path / "child.pid").exists() and (tmp_path / "child.pid").read_text().strip()))
+        assert operate(node, "stop", name="launch")[0] == 200
+        # The child ignores SIGTERM, so the launcher's exit alone must not end the stop.
+        time.sleep(3)
+        assert monitor(node)["launch"]["stopping"]
+        item = wait_for(lambda: monitor(node)["launch"] if not monitor(node)["launch"]["stopping"] else None, timeout=20)
+        assert not item["running"]
+        with pytest.raises(ProcessLookupError):
+            wait_for(lambda: os.kill(child, 0))
+        log = http("GET", node.url + "/api/operation-log")[1]
+        assert any(entry["outcome"] == "forced" for entry in log)
     finally:
         node.stop()

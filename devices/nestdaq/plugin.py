@@ -59,6 +59,7 @@ class NestDAQDevice(BaseDevice):
         self.ticks = 0
         self.job = None
         self.job_task = None
+        self.expected = set()
         self.events = deque(maxlen=50)
         self.device_id = ""
 
@@ -234,7 +235,7 @@ class NestDAQDevice(BaseDevice):
             raise ValueError("対象の NestDAQ プロセスが見つかりません")
         if any(item["state"] == "RUNNING" for item in current.values()):
             raise ValueError("RUNNING のプロセスがあります。先にランを停止してください")
-        return self.start_job("start_run", self.run_start(number, services))
+        return self.start_job("start_run", self.run_start(number, services), current)
 
     async def op_stop_run(self, parameters):
         services, _ = self.targets(parameters, allow_instances=False)
@@ -245,7 +246,7 @@ class NestDAQDevice(BaseDevice):
         current = model.selected(self.instances, services)
         if not any(item["state"] == "RUNNING" for item in current.values()):
             raise ValueError("RUNNING のプロセスがありません")
-        return self.start_job("stop_run", self.run_stop(services, increment))
+        return self.start_job("stop_run", self.run_stop(services, increment), current)
 
     async def op_cancel_job(self, parameters):
         if not self.job_running():
@@ -319,8 +320,9 @@ class NestDAQDevice(BaseDevice):
         if not self.online:
             raise ConnectionError(self.error or "Redis に接続していません")
 
-    def start_job(self, operation, coroutine):
+    def start_job(self, operation, coroutine, targets):
         job_id = uuid.uuid4().hex[:12]
+        self.expected = set(targets)
         self.job = {"id": job_id, "operation": operation, "status": "running", "step": "",
                     "message": "", "started_at": utc_now(), "finished_at": None}
         self.job_task = asyncio.create_task(self.run_job(coroutine))
@@ -328,8 +330,8 @@ class NestDAQDevice(BaseDevice):
 
     async def run_job(self, coroutine):
         job = self.job
-        await self.note(job["operation"], "開始", outcome="started", parameters={"job_id": job["id"]})
         try:
+            await self.note(job["operation"], "開始", outcome="started", parameters={"job_id": job["id"]})
             message = await coroutine
             job.update(status="succeeded", message=message or "")
         except asyncio.CancelledError:
@@ -341,20 +343,29 @@ class NestDAQDevice(BaseDevice):
         except Exception as exc:  # keep the job record truthful whatever happens
             LOG.exception("NestDAQ job failed")
             job.update(status="failed", message=f"{type(exc).__name__}: {exc}")
+        finally:
+            coroutine.close()  # never started if cancelled during the first note
         job["finished_at"] = utc_now()
         await self.note(job["operation"], job["message"],
                         outcome="ok" if job["status"] == "succeeded" else job["status"],
                         parameters={"job_id": job["id"]})
 
     async def wait_for(self, services, allowed, label):
-        """Wait until every addressed instance is in one of the allowed states."""
+        """Wait until every addressed instance is in one of the allowed states.
+
+        The instances present when the job was accepted must all stay: one whose
+        key expires mid-run (the process died) fails the job instead of letting
+        the rest of the pipeline carry on without it.
+        """
         self.job["step"] = f"{label} を待機中"
         deadline = asyncio.get_running_loop().time() + self.step_timeout
         while True:
             self.instances = await model.read_instances(self.client(), self.separator)
             current = model.selected(self.instances, services)
-            if not current:
-                raise JobFailed("対象の NestDAQ プロセスがいなくなりました")
+            missing = sorted(f"{service}{self.separator}{instance}"
+                             for service, instance in self.expected - current.keys())
+            if missing:
+                raise JobFailed("対象の NestDAQ プロセスがいなくなりました: " + ", ".join(missing[:10]))
             behind = {f"{service}{self.separator}{instance}": item["state"]
                       for (service, instance), item in current.items() if item["state"] not in allowed}
             if not behind:
