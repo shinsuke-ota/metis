@@ -15,10 +15,11 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 import websockets
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+import operation_log
 import protocol
 from protocol import ProtocolError
 from devices.base import DeviceStatus
@@ -160,6 +161,8 @@ class Operation(BaseModel):
     parameters: dict = {}
     # Overrides the node's request_timeout for this call (seconds, end to end).
     timeout: float | None = Field(default=None, gt=0, le=MAX_REQUEST_TIMEOUT)
+    # Who asked, for the operation log. The X-Metis-Operator header is used when absent.
+    operator: str | None = Field(default=None, max_length=100)
 
 
 class OperationDescriptor(BaseModel):
@@ -1068,15 +1071,35 @@ async def list_operations(device_id: str):
 
 
 @app.post("/api/devices/{device_id}/operations")
-async def operate(device_id: str, request: Operation):
+async def operate(device_id: str, request: Operation, http: Request):
+    operator = (request.operator or http.headers.get("x-metis-operator", ""))[:100].strip()
+    client = http.client.host if http.client else ""
+
+    async def log(outcome, detail):
+        await asyncio.to_thread(operation_log.record, "request", device_id, request.operation, request.parameters,
+                                operator=operator, client=client, outcome=outcome, detail=detail)
     try:
-        return await node.request(device_id, request.operation, request.parameters, request.timeout)
+        result = await node.request(device_id, request.operation, request.parameters, request.timeout)
     except ValueError as exc:
+        await log("rejected", str(exc))
         raise HTTPException(400, str(exc)) from None
     except asyncio.TimeoutError as exc:
+        await log("timeout", str(exc))
         raise HTTPException(504, str(exc) or "operation timed out") from None
     except (ConnectionError, RuntimeError, WebSocketDisconnect) as exc:
+        await log("unreachable", str(exc))
         raise HTTPException(503, str(exc)) from None
+    except Exception as exc:
+        await log("error", f"{type(exc).__name__}: {exc}")
+        raise
+    await log("ok", result)
+    return result
+
+
+@app.get("/api/operation-log")
+async def get_operation_log(limit: int = 100, device_id: str | None = None, since: str | None = None):
+    """Operations received by this node and actions of its device plugins, newest first."""
+    return await asyncio.to_thread(operation_log.query, max(1, min(limit, 1000)), device_id, since)
 
 
 @app.get("/api/devices/{device_id}/monitors/{monitor}/events")

@@ -1,0 +1,467 @@
+"""NestDAQ run control and monitoring through its Redis server.
+
+The plugin talks to the same Redis keys and pub/sub channel as NestDAQ's own
+daq-webctl, so both can be used side by side. Operations that take longer than
+the node's request timeout (start and stop of a run wait for every FairMQ
+process to change state) are accepted at once and run as a background job whose
+progress is published in the ``nestdaq`` monitor. A job that cannot finish is
+reported as failed and never retried automatically.
+"""
+import asyncio
+import logging
+import uuid
+from collections import deque
+from datetime import datetime, timezone
+
+import redis.asyncio as aioredis
+from redis.exceptions import RedisError
+
+import operation_log
+from devices.base import BaseDevice, DeviceStatus
+from monitor_history import join_source_key
+from . import model
+
+LOG = logging.getLogger("metis.nestdaq")
+POLL_TIMEOUT = 3.0
+WAIT_INTERVAL = 0.2
+TOPOLOGY_EVERY = 5  # ticks between topology reads
+CONNECTED = ("DEVICE READY", "READY", "RUNNING")
+INITIALIZED = ("READY", "RUNNING")
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class JobFailed(Exception):
+    pass
+
+
+class NestDAQDevice(BaseDevice):
+    def __init__(self):
+        super().__init__(__file__)
+        self.registry_url = "redis://127.0.0.1:6379/0"
+        self.metrics_url = "redis://127.0.0.1:6379/1"
+        self.separator = ":"
+        self.step_timeout = 60.0
+        self.auto_increment = True
+        self.registry = None
+        self.metrics_client = None
+        self.instances = {}
+        self.run_info = {"run_number": None, "latest_run_number": None}
+        self.metrics = {}
+        self.topology = {"endpoints": [], "links": []}
+        self.online = False
+        self.error = ""
+        self.metrics_error = ""
+        self.polled_at = None
+        self.poll_task = None
+        self.ticks = 0
+        self.job = None
+        self.job_task = None
+        self.events = deque(maxlen=50)
+        self.device_id = ""
+
+    # ----- settings -----
+
+    def settings(self):
+        return {"registry_url": self.registry_url, "metrics_url": self.metrics_url,
+                "separator": self.separator, "step_timeout": self.step_timeout,
+                "auto_increment": self.auto_increment}
+
+    def restore_settings(self, settings):
+        self.registry_url = settings.get("registry_url", self.registry_url)
+        self.metrics_url = settings.get("metrics_url", self.metrics_url)
+        self.separator = settings.get("separator", self.separator)
+        self.step_timeout = float(settings.get("step_timeout", self.step_timeout))
+        self.auto_increment = bool(settings.get("auto_increment", self.auto_increment))
+
+    def observe(self, catalog, own_id):
+        self.device_id = own_id
+
+    # ----- Redis connections -----
+
+    def client(self):
+        if self.registry is None and self.registry_url:
+            self.registry = aioredis.Redis.from_url(
+                model.normalise_url(self.registry_url), decode_responses=True,
+                socket_timeout=POLL_TIMEOUT, socket_connect_timeout=POLL_TIMEOUT)
+        if self.registry is None:
+            raise ConnectionError("Redis の接続先が未設定です")
+        return self.registry
+
+    def metrics_redis(self):
+        if self.metrics_client is None and self.metrics_url:
+            self.metrics_client = aioredis.Redis.from_url(
+                model.normalise_url(self.metrics_url), decode_responses=True,
+                socket_timeout=POLL_TIMEOUT, socket_connect_timeout=POLL_TIMEOUT)
+        return self.metrics_client
+
+    async def drop_clients(self):
+        for client in (self.registry, self.metrics_client):
+            if client is not None:
+                await client.aclose()
+        self.registry = self.metrics_client = None
+
+    async def close(self):
+        for task in (self.poll_task, self.job_task):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        await self.drop_clients()
+
+    # ----- polling -----
+
+    def tick(self):
+        if self.poll_task is None or self.poll_task.done():
+            self.poll_task = asyncio.create_task(self.poll())
+
+    async def poll(self):
+        self.ticks += 1
+        try:
+            client = self.client()
+            self.instances = await asyncio.wait_for(model.read_instances(client, self.separator), POLL_TIMEOUT)
+            self.run_info = await asyncio.wait_for(model.read_run_info(client), POLL_TIMEOUT)
+            if self.ticks % TOPOLOGY_EVERY == 1 or not self.online:
+                self.topology = await asyncio.wait_for(model.read_topology(client, self.separator), POLL_TIMEOUT)
+            self.online, self.error = True, ""
+        except (RedisError, OSError, ConnectionError, asyncio.TimeoutError) as exc:
+            self.online, self.error = False, f"Redis に接続できません: {exc or type(exc).__name__}"
+            self.instances = {}
+            return
+        finally:
+            self.polled_at = utc_now()
+        metrics = self.metrics_redis()
+        if metrics is None:
+            self.metrics, self.metrics_error = {}, ""
+            return
+        try:
+            self.metrics = await asyncio.wait_for(model.read_metrics(metrics, self.separator), POLL_TIMEOUT)
+            self.metrics_error = ""
+        except (RedisError, OSError, asyncio.TimeoutError) as exc:
+            self.metrics, self.metrics_error = {}, f"メトリクスを読めません: {exc or type(exc).__name__}"
+
+    # ----- log of what the plugin itself did -----
+
+    async def note(self, action, detail="", outcome="ok", parameters=None):
+        entry = {"at": utc_now(), "action": action, "detail": detail, "outcome": outcome}
+        self.events.appendleft(entry)
+        (LOG.warning if outcome != "ok" else LOG.info)("%s %s %s", action, outcome, detail)
+        await asyncio.to_thread(operation_log.record, "action", self.device_id or "nestdaq", action,
+                                parameters, outcome=outcome, detail=detail)
+
+    async def publish(self, command, services=("all",), instances=("all",)):
+        message = model.change_state_message(command, services, instances)
+        receivers = await self.client().publish("daqctl", message)
+        await self.note("publish", f"daqctl {message} (受信 {receivers})",
+                        parameters={"command": command, "services": list(services),
+                                    "instances": list(instances)})
+        return receivers
+
+    # ----- operations -----
+
+    async def operate(self, name, parameters):
+        handler = getattr(self, f"op_{name}", None)
+        if handler is None or name not in self.manifest["operations"]:
+            raise ValueError(f"未対応の操作です: {name}")
+        if not isinstance(parameters, dict):
+            raise ValueError("parameters はオブジェクトで指定してください")
+        try:
+            return await handler(parameters)
+        except RedisError as exc:
+            raise ConnectionError(f"Redis 操作に失敗しました: {exc}") from exc
+
+    async def op_configure(self, parameters):
+        registry_url = parameters.get("registry_url", self.registry_url)
+        metrics_url = parameters.get("metrics_url", self.metrics_url)
+        separator = parameters.get("separator", self.separator)
+        step_timeout = parameters.get("step_timeout", self.step_timeout)
+        auto_increment = parameters.get("auto_increment", self.auto_increment)
+        for value, label in ((registry_url, "registry_url"), (metrics_url, "metrics_url")):
+            if not isinstance(value, str) or len(value) > 300:
+                raise ValueError(f"{label} は文字列で指定してください")
+            if value.strip() and not model.normalise_url(value).startswith(("redis://", "rediss://", "unix://")):
+                raise ValueError(f"{label} は redis://host:port/db の形式で指定してください")
+        if not registry_url.strip():
+            raise ValueError("registry_url は必須です")
+        if not isinstance(separator, str) or not 1 <= len(separator) <= 3:
+            raise ValueError("separator は 1〜3 文字です")
+        if type(step_timeout) not in (int, float) or not 1 <= step_timeout <= 3600:
+            raise ValueError("step_timeout は 1〜3600 秒です")
+        if not isinstance(auto_increment, bool):
+            raise ValueError("auto_increment は true/false です")
+        if self.job_running():
+            raise ValueError("実行中のジョブがあるため接続先を変更できません")
+        await self.drop_clients()
+        self.registry_url, self.metrics_url = registry_url.strip(), metrics_url.strip()
+        self.separator, self.step_timeout, self.auto_increment = separator, float(step_timeout), auto_increment
+        self.online, self.instances, self.metrics = False, {}, {}
+        self.ticks = 0
+        return self.settings()
+
+    async def op_set_run_number(self, parameters):
+        number = parameters.get("run_number")
+        if type(number) is not int or not 0 <= number < 2**63:
+            raise ValueError("run_number は 0 以上の整数です")
+        await self.client().set("run_info:run_number", number)
+        await self.note("set", f"run_info:run_number = {number}")
+        self.run_info["run_number"] = number
+        return {"run_number": number}
+
+    async def op_increment_run_number(self, parameters):
+        number = await self.client().incr("run_info:run_number")
+        await self.note("incr", f"run_info:run_number = {number}")
+        self.run_info["run_number"] = number
+        return {"run_number": number}
+
+    async def op_change_state(self, parameters):
+        command = parameters.get("command")
+        if command not in model.COMMANDS:
+            raise ValueError("command は " + ", ".join(model.COMMANDS) + " のいずれかです")
+        services, instances = self.targets(parameters)
+        self.refuse_if_busy()
+        receivers = await self.publish(command, services, instances)
+        return {"command": command, "receivers": receivers}
+
+    async def op_start_run(self, parameters):
+        number = parameters.get("run_number")
+        if number is not None and (type(number) is not int or not 0 <= number < 2**63):
+            raise ValueError("run_number は 0 以上の整数です")
+        services, _ = self.targets(parameters, allow_instances=False)
+        self.refuse_if_busy()
+        current = model.selected(self.instances, services)
+        if not current:
+            raise ValueError("対象の NestDAQ プロセスが見つかりません")
+        if any(item["state"] == "RUNNING" for item in current.values()):
+            raise ValueError("RUNNING のプロセスがあります。先にランを停止してください")
+        return self.start_job("start_run", self.run_start(number, services))
+
+    async def op_stop_run(self, parameters):
+        services, _ = self.targets(parameters, allow_instances=False)
+        increment = parameters.get("increment", self.auto_increment)
+        if not isinstance(increment, bool):
+            raise ValueError("increment は true/false です")
+        self.refuse_if_busy()
+        current = model.selected(self.instances, services)
+        if not any(item["state"] == "RUNNING" for item in current.values()):
+            raise ValueError("RUNNING のプロセスがありません")
+        return self.start_job("stop_run", self.run_stop(services, increment))
+
+    async def op_cancel_job(self, parameters):
+        if not self.job_running():
+            raise ValueError("実行中のジョブはありません")
+        self.job_task.cancel()
+        return {"job_id": self.job["id"], "status": "cancelling"}
+
+    async def op_set_endpoint(self, parameters):
+        key = model.endpoint_key(parameters.get("service"), parameters.get("channel"), self.separator)
+        options = model.endpoint_options(parameters.get("options"))
+        client = self.client()
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.delete(key)
+            pipe.hset(key, mapping=options)
+            await pipe.execute()
+        await self.note("topology", f"HSET {key} {options}")
+        self.topology = await model.read_topology(client, self.separator)
+        return {"key": key, "options": options}
+
+    async def op_delete_endpoint(self, parameters):
+        key = model.endpoint_key(parameters.get("service"), parameters.get("channel"), self.separator)
+        removed = await self.client().delete(key)
+        if not removed:
+            raise ValueError("そのエンドポイントはありません")
+        await self.note("topology", f"DEL {key}")
+        self.topology = await model.read_topology(self.client(), self.separator)
+        return {"key": key, "deleted": True}
+
+    async def op_add_link(self, parameters):
+        key = model.link_key(parameters, self.separator)
+        await self.client().set(key, "none")
+        await self.note("topology", f"SET {key} none")
+        self.topology = await model.read_topology(self.client(), self.separator)
+        return {"key": key}
+
+    async def op_delete_link(self, parameters):
+        key = model.link_key(parameters, self.separator)
+        if not await self.client().delete(key):
+            raise ValueError("そのリンクはありません")
+        await self.note("topology", f"DEL {key}")
+        self.topology = await model.read_topology(self.client(), self.separator)
+        return {"key": key, "deleted": True}
+
+    def targets(self, parameters, allow_instances=True):
+        services = parameters.get("services", ["all"])
+        instances = parameters.get("instances", ["all"])
+        if not isinstance(services, list) or not services:
+            raise ValueError("services は 1 つ以上の名前の配列です")
+        for name in services:
+            if name != "all":
+                model.check_name(name, "サービス名")
+        if not allow_instances and instances != ["all"]:
+            raise ValueError("この操作ではサービス単位でのみ指定できます")
+        if not isinstance(instances, list) or not instances:
+            raise ValueError("instances は 1 つ以上の名前の配列です")
+        for name in instances:
+            if name != "all":
+                service, _, instance = name.partition(self.separator)
+                model.check_name(service, "サービス名")
+                model.check_name(instance, "インスタンス名")
+        return services, instances
+
+    # ----- background jobs -----
+
+    def job_running(self):
+        return self.job_task is not None and not self.job_task.done()
+
+    def refuse_if_busy(self):
+        if self.job_running():
+            raise ValueError(f"ジョブ {self.job['operation']} の実行中です")
+        if not self.online:
+            raise ConnectionError(self.error or "Redis に接続していません")
+
+    def start_job(self, operation, coroutine):
+        job_id = uuid.uuid4().hex[:12]
+        self.job = {"id": job_id, "operation": operation, "status": "running", "step": "",
+                    "message": "", "started_at": utc_now(), "finished_at": None}
+        self.job_task = asyncio.create_task(self.run_job(coroutine))
+        return {"job_id": job_id, "status": "accepted"}
+
+    async def run_job(self, coroutine):
+        job = self.job
+        await self.note(job["operation"], "開始", outcome="started", parameters={"job_id": job["id"]})
+        try:
+            message = await coroutine
+            job.update(status="succeeded", message=message or "")
+        except asyncio.CancelledError:
+            job.update(status="cancelled", message=f"{job['step']} の途中で中止しました")
+        except JobFailed as exc:
+            job.update(status="failed", message=str(exc))
+        except (RedisError, OSError, asyncio.TimeoutError) as exc:
+            job.update(status="failed", message=f"Redis 操作に失敗しました: {exc}")
+        except Exception as exc:  # keep the job record truthful whatever happens
+            LOG.exception("NestDAQ job failed")
+            job.update(status="failed", message=f"{type(exc).__name__}: {exc}")
+        job["finished_at"] = utc_now()
+        await self.note(job["operation"], job["message"],
+                        outcome="ok" if job["status"] == "succeeded" else job["status"],
+                        parameters={"job_id": job["id"]})
+
+    async def wait_for(self, services, allowed, label):
+        """Wait until every addressed instance is in one of the allowed states."""
+        self.job["step"] = f"{label} を待機中"
+        deadline = asyncio.get_running_loop().time() + self.step_timeout
+        while True:
+            self.instances = await model.read_instances(self.client(), self.separator)
+            current = model.selected(self.instances, services)
+            if not current:
+                raise JobFailed("対象の NestDAQ プロセスがいなくなりました")
+            behind = {f"{service}{self.separator}{instance}": item["state"]
+                      for (service, instance), item in current.items() if item["state"] not in allowed}
+            if not behind:
+                return
+            if "ERROR" in behind.values():
+                raise JobFailed(f"{label} に失敗: ERROR 状態のプロセス {self.describe(behind)}")
+            if asyncio.get_running_loop().time() > deadline:
+                raise JobFailed(f"{self.step_timeout:g} 秒以内に {label} になりませんでした: {self.describe(behind)}")
+            await asyncio.sleep(WAIT_INTERVAL)
+
+    @staticmethod
+    def describe(behind):
+        items = [f"{name}={state}" for name, state in sorted(behind.items())]
+        return ", ".join(items[:10]) + (f" ほか {len(items) - 10} 件" if len(items) > 10 else "")
+
+    async def run_start(self, number, services):
+        client = self.client()
+        if number is not None:
+            await client.set("run_info:run_number", number)
+            await self.note("set", f"run_info:run_number = {number}")
+        current = model.selected(await model.read_instances(client, self.separator), services)
+        if any(item["state"] not in CONNECTED for item in current.values()):
+            self.job["step"] = "CONNECT"
+            await self.publish("CONNECT", services)
+            await self.wait_for(services, CONNECTED, "DEVICE READY")
+        current = model.selected(await model.read_instances(client, self.separator), services)
+        if any(item["state"] not in INITIALIZED for item in current.values()):
+            self.job["step"] = "INIT TASK"
+            await self.publish("INIT TASK", services)
+            await self.wait_for(services, INITIALIZED, "READY")
+        run_number = await client.get("run_info:run_number")
+        if run_number is not None:
+            await client.set("run_info:latest_run_number", run_number)
+            await self.note("set", f"run_info:latest_run_number = {run_number}")
+        self.job["step"] = "RUN"
+        await self.publish("RUN", services)
+        await self.wait_for(services, ("RUNNING",), "RUNNING")
+        self.run_info = await model.read_run_info(client)
+        return f"ラン {run_number} を開始しました"
+
+    async def run_stop(self, services, increment):
+        client = self.client()
+        self.job["step"] = "STOP"
+        await self.publish("STOP", services)
+        await self.wait_for(services, [state for state in model.STATES if state != "RUNNING"], "停止")
+        latest = await client.get("run_info:latest_run_number")
+        message = f"ラン {latest} を停止しました"
+        if increment:
+            number = await client.incr("run_info:run_number")
+            await self.note("incr", f"run_info:run_number = {number}")
+            message += f"（次のラン番号 {number}）"
+        self.run_info = await model.read_run_info(client)
+        return message
+
+    # ----- monitors -----
+
+    def monitors(self):
+        services = {}
+        for (service, instance), item in sorted(self.instances.items()):
+            entry = services.setdefault(service, {"service": service, "counts": {}, "instances": []})
+            entry["counts"][item["state"]] = entry["counts"].get(item["state"], 0) + 1
+            metrics = self.metrics.get(instance, {})
+            entry["instances"].append({"instance": instance, **item,
+                                       **{key: metrics.get(key) for key in (
+                                           "cpu", "ram", "msg_in", "msg_out", "mb_in", "mb_out")}})
+        return {"nestdaq": {
+            "online": self.online, "error": self.error, "metrics_error": self.metrics_error,
+            "registry_url": self.registry_url, "metrics_url": self.metrics_url,
+            "separator": self.separator, "step_timeout": self.step_timeout,
+            "auto_increment": self.auto_increment, "polled_at": self.polled_at,
+            "summary": model.summarise(self.instances) if self.online else None,
+            "run_number": self.run_info["run_number"], "latest_run_number": self.run_info["latest_run_number"],
+            "services": list(services.values()), "topology": self.topology,
+            "job": dict(self.job) if self.job else None, "events": list(self.events)[:20],
+            "commands": list(model.COMMANDS), "endpoint_fields": list(model.ENDPOINT_FIELDS),
+        }}
+
+    def monitor_samples(self):
+        if not self.online:
+            return []
+        at = self.polled_at or utc_now()
+        samples = []
+        if self.run_info["run_number"] is not None:
+            samples.append({"namespace": "nestdaq", "source_key": "run_info", "metric": "run_number",
+                            "unit": "", "value": self.run_info["run_number"], "acquired_at": at})
+        for (service, instance), item in self.instances.items():
+            source = join_source_key(service, instance)
+            if item["state"] in model.STATES:
+                samples.append({"namespace": "nestdaq", "source_key": source, "metric": "state_id",
+                                "unit": "", "value": model.STATES.index(item["state"]), "acquired_at": at})
+            metrics = self.metrics.get(instance, {})
+            for metric, unit in (("cpu", "%"), ("ram", "MiB"), ("msg_in", "1/s"), ("msg_out", "1/s"),
+                                 ("mb_in", "MB/s"), ("mb_out", "MB/s")):
+                if isinstance(metrics.get(metric), float):
+                    samples.append({"namespace": "nestdaq", "source_key": source, "metric": metric,
+                                    "unit": unit, "value": metrics[metric], "acquired_at": at})
+        return samples
+
+    def status(self):
+        if not self.online:
+            return DeviceStatus.UNKNOWN
+        if any(item["state"] == "ERROR" for item in self.instances.values()):
+            return DeviceStatus.CRITICAL
+        if self.job and self.job["status"] == "failed":
+            return DeviceStatus.WARNING
+        return DeviceStatus.HEALTHY
+
+
+def create_device():
+    return NestDAQDevice()

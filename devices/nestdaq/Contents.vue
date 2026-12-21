@@ -1,0 +1,391 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import panelStyles from './nestdaq.css?inline';
+
+const props = defineProps({ client: { type: Object, required: true } });
+const data = ref({});
+const connected = ref(false);
+const busy = ref(false);
+const message = ref('');
+const failure = ref('');
+const runDraft = ref('');
+const selectedService = ref('');
+const manualCommand = ref('CONNECT');
+const manualService = ref('all');
+const settingsDialog = ref(null);
+const settings = ref({});
+const endpointDraft = ref(blankEndpoint());
+const linkDraft = ref({ from_service: '', from_channel: '', to_service: '', to_channel: '' });
+let unsubscribe;
+
+function blankEndpoint() {
+  return { service: '', channel: '', type: 'push', method: 'bind', address: '', transport: '', extra: '' };
+}
+
+const online = computed(() => connected.value && Boolean(data.value.online));
+const services = computed(() => data.value.services ?? []);
+const job = computed(() => data.value.job);
+const jobRunning = computed(() => job.value?.status === 'running');
+const anyRunning = computed(() => services.value.some(s => (s.counts?.RUNNING ?? 0) > 0));
+const topology = computed(() => data.value.topology ?? { endpoints: [], links: [] });
+const serviceNames = computed(() => {
+  const names = new Set(services.value.map(s => s.service));
+  for (const e of topology.value.endpoints) names.add(e.service);
+  for (const l of topology.value.links) { names.add(l.from_service); names.add(l.to_service); }
+  return [...names].sort();
+});
+const instanceCount = computed(() => services.value.reduce((n, s) => n + s.instances.length, 0));
+
+function serviceState(name) {
+  const entry = services.value.find(s => s.service === name);
+  if (!entry || !entry.instances.length) return 'NONE';
+  const states = Object.keys(entry.counts);
+  return states.length === 1 ? states[0] : (states.includes('ERROR') ? 'ERROR' : 'MIXED');
+}
+
+function endpointType(service, channel) {
+  return topology.value.endpoints.find(e => e.service === service && e.channel === channel)?.options?.type;
+}
+
+// Layered layout: a link points from the sending side (push/pub) to the receiving side.
+const graph = computed(() => {
+  const names = serviceNames.value;
+  const edges = topology.value.links.map(link => {
+    const sendsBack = ['pull', 'sub'].includes(endpointType(link.from_service, link.from_channel))
+      && ['push', 'pub'].includes(endpointType(link.to_service, link.to_channel));
+    return sendsBack
+      ? { from: link.to_service, to: link.from_service, label: `${link.to_channel} → ${link.from_channel}`, link }
+      : { from: link.from_service, to: link.to_service, label: `${link.from_channel} → ${link.to_channel}`, link };
+  });
+  const layer = Object.fromEntries(names.map(n => [n, 0]));
+  for (let pass = 0; pass < names.length; pass += 1) {
+    let changed = false;
+    for (const e of edges) {
+      if (e.from !== e.to && layer[e.to] < layer[e.from] + 1 && layer[e.from] + 1 < names.length) {
+        layer[e.to] = layer[e.from] + 1;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const columns = {};
+  for (const n of names) (columns[layer[n]] ??= []).push(n);
+  const W = 170, H = 54, GX = 110, GY = 26;
+  const pos = {};
+  let height = 0;
+  for (const [col, members] of Object.entries(columns)) {
+    members.forEach((n, i) => { pos[n] = { x: 10 + col * (W + GX), y: 10 + i * (H + GY) }; });
+    height = Math.max(height, 10 + members.length * (H + GY));
+  }
+  const width = 20 + (Math.max(0, ...Object.keys(columns).map(Number)) + 1) * (W + GX) - GX;
+  const paths = edges.map((e, index) => {
+    const a = pos[e.from], b = pos[e.to];
+    if (!a || !b) return null;
+    const x1 = a.x + W, y1 = a.y + H / 2, x2 = b.x, y2 = b.y + H / 2;
+    const backwards = x2 <= x1;
+    const d = backwards
+      ? `M${a.x + W / 2},${a.y + H} C${a.x + W / 2},${a.y + H + 40} ${b.x + W / 2},${b.y + H + 40} ${b.x + W / 2},${b.y + H}`
+      : `M${x1},${y1} C${x1 + GX / 2},${y1} ${x2 - GX / 2},${y2} ${x2},${y2}`;
+    return { key: index, d, label: e.label, lx: (x1 + x2) / 2, ly: (y1 + y2) / 2 - 4 };
+  }).filter(Boolean);
+  return { nodes: names.map(n => ({ name: n, ...pos[n], W, H, state: serviceState(n),
+    count: services.value.find(s => s.service === n)?.instances.length ?? 0 })),
+  paths, width: Math.max(width, 200), height: Math.max(height, 80) };
+});
+
+const selectedInstances = computed(() =>
+  services.value.find(s => s.service === selectedService.value)?.instances ?? []);
+
+async function run(operation, parameters = {}, done) {
+  busy.value = true;
+  message.value = '';
+  failure.value = '';
+  try {
+    const result = await props.client.request(operation, parameters);
+    message.value = done ? done(result) : '受け付けました。';
+    return result;
+  } catch (cause) {
+    failure.value = cause.message;
+    return null;
+  } finally {
+    busy.value = false;
+  }
+}
+
+function startRun() {
+  const parameters = {};
+  if (runDraft.value !== '' && runDraft.value !== null) parameters.run_number = Number(runDraft.value);
+  const label = parameters.run_number ?? data.value.run_number ?? '（未設定）';
+  if (!confirm(`ラン ${label} を開始しますか？`)) return;
+  run('start_run', parameters, () => 'ラン開始を受け付けました。進捗は下に表示します。');
+  runDraft.value = '';
+}
+
+function stopRun() {
+  if (!confirm(`ラン ${data.value.latest_run_number ?? ''} を停止しますか？`)) return;
+  run('stop_run', {}, () => 'ラン停止を受け付けました。');
+}
+
+function setRunNumber() {
+  const value = Number(runDraft.value);
+  if (!Number.isInteger(value) || value < 0) { failure.value = 'ラン番号は 0 以上の整数です'; return; }
+  run('set_run_number', { run_number: value }, r => `次のラン番号を ${r.run_number} にしました。`);
+  runDraft.value = '';
+}
+
+function sendCommand() {
+  const services = manualService.value === 'all' ? ['all'] : [manualService.value];
+  if (!confirm(`${manualCommand.value} を ${manualService.value} に送りますか？`)) return;
+  run('change_state', { command: manualCommand.value, services },
+    r => `${r.command} を送りました（受信プロセス数 ${r.receivers}）。`);
+}
+
+function openSettings() {
+  settings.value = { registry_url: data.value.registry_url ?? '', metrics_url: data.value.metrics_url ?? '',
+    separator: data.value.separator ?? ':', step_timeout: data.value.step_timeout ?? 60,
+    auto_increment: data.value.auto_increment ?? true };
+  settingsDialog.value?.showModal();
+}
+
+async function saveSettings() {
+  const result = await run('configure', { ...settings.value, step_timeout: Number(settings.value.step_timeout) },
+    () => '接続設定を保存しました。');
+  if (result) settingsDialog.value?.close();
+}
+
+function editEndpoint(endpoint) {
+  const { type = '', method = '', address = '', transport = '', ...rest } = endpoint.options;
+  endpointDraft.value = { service: endpoint.service, channel: endpoint.channel, type, method, address, transport,
+    extra: Object.entries(rest).map(([k, v]) => `${k}=${v}`).join(' ') };
+}
+
+function saveEndpoint() {
+  const draft = endpointDraft.value;
+  const options = { type: draft.type, method: draft.method };
+  if (draft.address.trim()) options.address = draft.address.trim();
+  if (draft.transport.trim()) options.transport = draft.transport.trim();
+  for (const pair of draft.extra.split(/\s+/).filter(Boolean)) {
+    const [key, ...value] = pair.split('=');
+    options[key] = value.join('=');
+  }
+  run('set_endpoint', { service: draft.service.trim(), channel: draft.channel.trim(), options },
+    () => `エンドポイント ${draft.service}:${draft.channel} を保存しました。次の CONNECT から有効です。`)
+    .then(result => { if (result) endpointDraft.value = blankEndpoint(); });
+}
+
+function deleteEndpoint(endpoint) {
+  if (!confirm(`エンドポイント ${endpoint.service}:${endpoint.channel} を削除しますか？`)) return;
+  run('delete_endpoint', { service: endpoint.service, channel: endpoint.channel }, () => '削除しました。');
+}
+
+function addLink() {
+  run('add_link', { ...linkDraft.value }, () => 'リンクを追加しました。次の CONNECT から有効です。')
+    .then(result => { if (result) linkDraft.value = { from_service: '', from_channel: '', to_service: '', to_channel: '' }; });
+}
+
+function deleteLink(link) {
+  if (!confirm(`リンク ${link.from_service}:${link.from_channel} → ${link.to_service}:${link.to_channel} を削除しますか？`)) return;
+  run('delete_link', { ...link }, () => 'リンクを削除しました。');
+}
+
+function channelsOf(service) {
+  return topology.value.endpoints.filter(e => e.service === service).map(e => e.channel);
+}
+
+function fixed(value, digits = 1) {
+  return typeof value === 'number' ? value.toFixed(digits) : '–';
+}
+
+function time(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
+onMounted(() => {
+  unsubscribe = props.client.subscribe('nestdaq', payload => {
+    connected.value = Boolean(payload.connected);
+    if ('online' in payload) data.value = payload;
+  });
+});
+onUnmounted(() => unsubscribe?.());
+</script>
+
+<template>
+  <article class="nestdaq">
+    <component :is="'style'">{{ panelStyles }}</component>
+    <header class="nestdaq-header">
+      <div>
+        <h2>NestDAQ <span class="nestdaq-badge" :data-state="online ? data.summary : 'NONE'">
+          {{ online ? data.summary : (connected ? 'Redis 未接続' : 'ノード未接続') }}</span></h2>
+        <p>{{ data.registry_url || '接続先未設定' }} · プロセス {{ instanceCount }} 個 · 更新 {{ time(data.polled_at) }}</p>
+      </div>
+      <button type="button" @click="openSettings">接続設定</button>
+    </header>
+    <p v-if="data.error" class="nestdaq-error">{{ data.error }}</p>
+    <p v-if="data.metrics_error" class="nestdaq-error">{{ data.metrics_error }}</p>
+    <p v-if="message" class="nestdaq-message" role="status">{{ message }}</p>
+    <p v-if="failure" class="nestdaq-error" role="alert">{{ failure }}</p>
+
+    <section class="nestdaq-run" aria-label="ラン制御">
+      <div class="numbers">
+        <span>次のラン番号</span>
+        <span class="big">{{ data.run_number ?? '–' }}</span>
+        <span>最後に開始したラン: {{ data.latest_run_number ?? '–' }}</span>
+      </div>
+      <div>
+        <div class="controls">
+          <button type="button" class="primary" :disabled="!online || busy || jobRunning || anyRunning" @click="startRun">ラン開始</button>
+          <button type="button" class="danger" :disabled="!online || busy || jobRunning || !anyRunning" @click="stopRun">ラン停止</button>
+          <label>番号 <input v-model="runDraft" type="number" min="0" step="1" style="width:7rem" placeholder="次の番号"></label>
+          <button type="button" :disabled="!online || busy || runDraft === ''" @click="setRunNumber">設定</button>
+          <button type="button" :disabled="!online || busy" @click="run('increment_run_number', {}, r => `次のラン番号を ${r.run_number} にしました。`)">+1</button>
+        </div>
+        <p class="nestdaq-row">停止後に番号を 1 増やす: {{ data.auto_increment ? 'する' : 'しない' }}（接続設定で変更）。開始は CONNECT → INIT TASK → RUN を順に送り、各段階を最大 {{ data.step_timeout }} 秒待ちます。</p>
+        <div v-if="job" class="nestdaq-job" :data-status="job.status" role="status">
+          <strong>{{ job.operation === 'start_run' ? 'ラン開始' : 'ラン停止' }}</strong>:
+          {{ { running: '実行中', succeeded: '完了', failed: '失敗', cancelled: '中止' }[job.status] }}
+          <span v-if="job.status === 'running'"> — {{ job.step }}</span>
+          <span v-if="job.message"> — {{ job.message }}</span>
+          <small> ({{ time(job.started_at) }})</small>
+          <button v-if="jobRunning" type="button" :disabled="busy" @click="run('cancel_job', {}, () => '待機を中止しました。')">待機を中止</button>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="プロセス">
+      <h3>サービスとプロセス</h3>
+      <table>
+        <thead><tr><th>サービス</th><th class="num">数</th><th>状態</th><th></th></tr></thead>
+        <tbody>
+          <tr v-for="service in services" :key="service.service">
+            <td>{{ service.service }}</td>
+            <td class="num">{{ service.instances.length }}</td>
+            <td><span v-for="(count, state) in service.counts" :key="state" class="nestdaq-badge" :data-state="state" style="margin-right:.25rem">{{ state }} {{ count }}</span></td>
+            <td><button type="button" @click="selectedService = selectedService === service.service ? '' : service.service">
+              {{ selectedService === service.service ? '閉じる' : '詳細' }}</button></td>
+          </tr>
+          <tr v-if="!services.length"><td colspan="4">登録されているプロセスはありません。</td></tr>
+        </tbody>
+      </table>
+      <table v-if="selectedService" style="margin-top:.6rem">
+        <thead><tr><th>インスタンス</th><th>状態</th><th>ホスト</th><th class="num">CPU %</th><th class="num">RAM MiB</th>
+          <th class="num">入力 msg/s</th><th class="num">出力 msg/s</th><th class="num">入力 MB/s</th><th class="num">出力 MB/s</th><th>更新</th></tr></thead>
+        <tbody>
+          <tr v-for="item in selectedInstances" :key="item.instance">
+            <td>{{ item.instance }}</td>
+            <td><span class="nestdaq-badge" :data-state="item.state">{{ item.state }}</span></td>
+            <td>{{ item.host || '' }} {{ item.ip ? `(${item.ip})` : '' }}</td>
+            <td class="num">{{ fixed(item.cpu) }}</td><td class="num">{{ fixed(item.ram) }}</td>
+            <td class="num">{{ fixed(item.msg_in, 0) }}</td><td class="num">{{ fixed(item.msg_out, 0) }}</td>
+            <td class="num">{{ fixed(item.mb_in, 3) }}</td><td class="num">{{ fixed(item.mb_out, 3) }}</td>
+            <td>{{ item.updated }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section aria-label="トポロジー">
+      <h3>トポロジー</h3>
+      <div class="nestdaq-graph">
+        <svg :width="graph.width" :height="graph.height + 40" role="img" aria-label="サービス間の接続">
+          <defs><marker id="nestdaq-arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#566b7b" /></marker></defs>
+          <g v-for="edge in graph.paths" :key="edge.key" class="edge">
+            <path :d="edge.d" marker-end="url(#nestdaq-arrow)" />
+            <text :x="edge.lx" :y="edge.ly" text-anchor="middle">{{ edge.label }}</text>
+          </g>
+          <g v-for="node in graph.nodes" :key="node.name" class="node" :data-state="node.state"
+             :data-selected="selectedService === node.name" style="cursor:pointer" @click="selectedService = node.name">
+            <rect :x="node.x" :y="node.y" :width="node.W" :height="node.H" rx="8" />
+            <text :x="node.x + 10" :y="node.y + 21">{{ node.name }}</text>
+            <text class="sub" :x="node.x + 10" :y="node.y + 40">{{ node.count }} プロセス · {{ node.state === 'NONE' ? '未起動' : node.state }}</text>
+          </g>
+        </svg>
+      </div>
+      <details>
+        <summary>接続情報を編集（エンドポイント {{ topology.endpoints.length }}・リンク {{ topology.links.length }}）</summary>
+        <p>変更は Redis の daq_service:topology に書き込まれ、各プロセスが次に CONNECT するときに使われます。</p>
+        <table>
+          <thead><tr><th>サービス</th><th>チャネル</th><th>type</th><th>method</th><th>address</th><th>その他</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="endpoint in topology.endpoints" :key="endpoint.service + ':' + endpoint.channel">
+              <td>{{ endpoint.service }}</td><td>{{ endpoint.channel }}</td>
+              <td>{{ endpoint.options.type }}</td><td>{{ endpoint.options.method }}</td><td>{{ endpoint.options.address }}</td>
+              <td>{{ Object.entries(endpoint.options).filter(([k]) => !['type', 'method', 'address'].includes(k)).map(([k, v]) => `${k}=${v}`).join(' ') }}</td>
+              <td><button type="button" :disabled="busy" @click="editEndpoint(endpoint)">編集</button>
+                <button type="button" :disabled="busy" @click="deleteEndpoint(endpoint)">削除</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <form class="nestdaq-row" @submit.prevent="saveEndpoint">
+          <input v-model="endpointDraft.service" placeholder="サービス" required size="10">
+          <input v-model="endpointDraft.channel" placeholder="チャネル" required size="8">
+          <select v-model="endpointDraft.type"><option v-for="t in ['push','pull','pub','sub','req','rep','dealer','router','pair']" :key="t">{{ t }}</option></select>
+          <select v-model="endpointDraft.method"><option>bind</option><option>connect</option></select>
+          <input v-model="endpointDraft.address" placeholder="address（任意）" size="14">
+          <input v-model="endpointDraft.transport" placeholder="transport（任意）" size="8">
+          <input v-model="endpointDraft.extra" placeholder="その他 例: autoSubChannel=true" size="24">
+          <button type="submit" :disabled="!online || busy">エンドポイントを保存</button>
+        </form>
+        <table style="margin-top:.6rem">
+          <thead><tr><th>接続元</th><th>接続先</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="link in topology.links" :key="`${link.from_service}:${link.from_channel},${link.to_service}:${link.to_channel}`">
+              <td>{{ link.from_service }}:{{ link.from_channel }}</td><td>{{ link.to_service }}:{{ link.to_channel }}</td>
+              <td><button type="button" :disabled="busy" @click="deleteLink(link)">削除</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <form class="nestdaq-row" @submit.prevent="addLink">
+          <select v-model="linkDraft.from_service" required><option value="" disabled>接続元サービス</option><option v-for="n in serviceNames" :key="n">{{ n }}</option></select>
+          <select v-model="linkDraft.from_channel" required><option value="" disabled>チャネル</option><option v-for="c in channelsOf(linkDraft.from_service)" :key="c">{{ c }}</option></select>
+          →
+          <select v-model="linkDraft.to_service" required><option value="" disabled>接続先サービス</option><option v-for="n in serviceNames" :key="n">{{ n }}</option></select>
+          <select v-model="linkDraft.to_channel" required><option value="" disabled>チャネル</option><option v-for="c in channelsOf(linkDraft.to_service)" :key="c">{{ c }}</option></select>
+          <button type="submit" :disabled="!online || busy">リンクを追加</button>
+        </form>
+      </details>
+    </section>
+
+    <section aria-label="個別コマンド">
+      <details>
+        <summary>状態遷移コマンドを個別に送る</summary>
+        <form class="nestdaq-row" @submit.prevent="sendCommand">
+          <select v-model="manualCommand"><option v-for="c in data.commands ?? []" :key="c">{{ c }}</option></select>
+          <select v-model="manualService"><option value="all">all</option><option v-for="s in services" :key="s.service">{{ s.service }}</option></select>
+          <button type="submit" :disabled="!online || busy || jobRunning">送信</button>
+        </form>
+        <p>END はプロセスを終了させます。待機はしないので、結果は上の状態表で確認してください。</p>
+      </details>
+    </section>
+
+    <section aria-label="操作の記録">
+      <h3>このプラグインが行った操作</h3>
+      <div class="events">
+        <table>
+          <tbody>
+            <tr v-for="(event, index) in data.events ?? []" :key="index" :data-outcome="event.outcome">
+              <td>{{ time(event.at) }}</td><td>{{ event.action }}</td><td>{{ event.outcome }}</td><td>{{ event.detail }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>誰が操作したかを含む全記録は、このページを開いたノードの <a href="/api/operation-log" target="_blank">操作ログ</a> にあります。</p>
+    </section>
+
+    <dialog ref="settingsDialog" aria-label="NestDAQ 接続設定">
+      <form @submit.prevent="saveSettings">
+        <label>daq_service の Redis<input v-model="settings.registry_url" required placeholder="redis://127.0.0.1:6379/0"></label>
+        <label>メトリクスの Redis（空欄で読まない）<input v-model="settings.metrics_url" placeholder="redis://127.0.0.1:6379/1"></label>
+        <label>区切り文字<input v-model="settings.separator" maxlength="3" size="3"></label>
+        <label>各段階の待ち時間（秒）<input v-model="settings.step_timeout" type="number" min="1" max="3600"></label>
+        <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.auto_increment" type="checkbox"> 停止後にラン番号を 1 増やす</label>
+        <div class="nestdaq-row">
+          <button type="submit" class="primary" :disabled="busy">保存</button>
+          <button type="button" @click="settingsDialog.close()">閉じる</button>
+        </div>
+      </form>
+    </dialog>
+  </article>
+</template>

@@ -1,0 +1,176 @@
+"""NestDAQ plugin against a real Redis server and simulated FairMQ processes."""
+import json
+import shutil
+import urllib.request
+import subprocess
+import sys
+import time
+
+import pytest
+
+from tests.test_tree import NodeProcess, ROOT, free_port, http, wait_for
+
+pytestmark = pytest.mark.skipif(shutil.which("redis-server") is None, reason="redis-server is not installed")
+
+
+@pytest.fixture
+def redis_url(tmp_path):
+    port = free_port()
+    server = subprocess.Popen(["redis-server", "--port", str(port), "--save", "", "--appendonly", "no",
+                               "--dir", str(tmp_path)], stdout=subprocess.DEVNULL)
+    url = f"redis://127.0.0.1:{port}"
+    wait_for(lambda: subprocess.run(["redis-cli", "-p", str(port), "ping"], capture_output=True,
+                                    text=True).stdout.strip() == "PONG")
+    yield url
+    server.terminate()
+    server.wait(10)
+
+
+@pytest.fixture
+def fake(redis_url):
+    processes = []
+
+    def start(*services, stuck=()):
+        command = [sys.executable, "tests/fake_nestdaq.py", "--redis", redis_url + "/0",
+                   "--metrics", redis_url + "/1", *services]
+        for name in stuck:
+            command += ["--stuck", name]
+        process = subprocess.Popen(command, cwd=ROOT)
+        processes.append(process)
+        return process
+    yield start
+    for process in processes:
+        process.terminate()
+        process.wait(10)
+
+
+@pytest.fixture
+def daq(tmp_path, redis_url):
+    node = NodeProcess(tmp_path, "N")
+    node.configure(node_id="N", device_plugin="nestdaq", device_instances=["daq"])
+    status, body = operate(node, "configure", registry_url=redis_url + "/0", metrics_url=redis_url + "/1",
+                           step_timeout=3)
+    assert status == 200, body
+    yield node
+    node.stop()
+
+
+def operate(node, operation, operator=None, **parameters):
+    body = {"operation": operation, "parameters": parameters}
+    if operator:
+        body["operator"] = operator
+    return http("POST", node.url + "/api/devices/N:daq/operations", body)
+
+
+def monitor(node):
+    """First value of the monitor's event stream: the current value."""
+    url = node.url + "/api/devices/N:daq/monitors/nestdaq/events"
+    with urllib.request.urlopen(url, timeout=10) as stream:
+        for line in stream:
+            if line.startswith(b"data: "):
+                return json.loads(line[6:])
+    raise AssertionError("no monitor value")
+
+
+def counts(node):
+    return {service["service"]: service["counts"] for service in monitor(node)["services"]}
+
+
+def test_run_start_stop_and_operation_log(daq, fake):
+    fake("Sampler=2", "Sink=1")
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}, "Sink": {"IDLE": 1}})
+    assert daq.devices()["N:daq"]["state"] == "healthy"
+
+    status, body = operate(daq, "start_run", operator="太郎", run_number=42)
+    assert status == 200 and body["status"] == "accepted"
+    wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded")
+    assert monitor(daq)["summary"] == "RUNNING"
+    assert monitor(daq)["latest_run_number"] == 42
+    # Metrics come through from the separate metrics database.
+    sampler = wait_for(lambda: next((i for s in monitor(daq)["services"] if s["service"] == "Sampler"
+                                     for i in s["instances"] if i["msg_out"]), None))
+    assert sampler["msg_out"] > 0 and sampler["cpu"] > 0
+
+    status, body = operate(daq, "start_run")
+    assert status == 400 and "RUNNING" in body["detail"]
+
+    status, body = operate(daq, "stop_run", operator="太郎")
+    assert status == 200
+    wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded")
+    assert monitor(daq)["summary"] == "READY"
+    assert wait_for(lambda: monitor(daq)["run_number"] == 43)
+
+    log = http("GET", daq.url + "/api/operation-log?limit=200")[1]
+    requests = [entry for entry in log if entry["kind"] == "request" and entry["operation"] in (
+        "start_run", "stop_run")]
+    assert [entry["operation"] for entry in requests] == ["stop_run", "start_run", "start_run"]
+    assert requests[-1]["operator"] == "太郎" and requests[-1]["parameters"] == {"run_number": 42}
+    assert requests[1]["outcome"] == "rejected"
+    published = [entry["parameters"]["command"] for entry in log
+                 if entry["kind"] == "action" and entry["operation"] == "publish"]
+    assert published == ["STOP", "RUN", "INIT TASK", "CONNECT"]
+
+
+def test_stuck_process_fails_the_job_without_retry(daq, fake):
+    fake("Sampler=2", stuck=["Sampler-1"])
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}})
+    status, _ = operate(daq, "start_run")
+    assert status == 200
+    job = wait_for(lambda: monitor(daq)["job"] if monitor(daq)["job"]["status"] != "running" else None, timeout=20)
+    assert job["status"] == "failed"
+    assert "Sampler:Sampler-1=IDLE" in job["message"]
+    assert wait_for(lambda: daq.devices()["N:daq"]["state"] == "warning")
+    published = [entry for entry in http("GET", daq.url + "/api/operation-log")[1]
+                 if entry["operation"] == "publish"]
+    assert len(published) == 1  # CONNECT only, no retry
+
+
+def test_run_number_and_topology_editing(daq, fake):
+    status, body = operate(daq, "set_run_number", run_number=100)
+    assert status == 200 and body == {"run_number": 100}
+    assert operate(daq, "increment_run_number")[1] == {"run_number": 101}
+    assert operate(daq, "set_run_number", run_number=-1)[0] == 400
+
+    status, body = operate(daq, "set_endpoint", service="Sampler", channel="data",
+                           options={"type": "push", "method": "bind", "autoSubChannel": False})
+    assert status == 200, body
+    assert operate(daq, "set_endpoint", service="Sink", channel="in",
+                   options={"type": "pull", "method": "connect"})[0] == 200
+    assert operate(daq, "set_endpoint", service="Sink", channel="in",
+                   options={"type": "pull", "method": "connect", "bogus": "1"})[0] == 400
+    assert operate(daq, "add_link", from_service="Sampler", from_channel="data",
+                   to_service="Sink", to_channel="in")[0] == 200
+    topology = wait_for(lambda: monitor(daq)["topology"] if monitor(daq)["topology"]["links"] else None)
+    assert topology["links"] == [{"from_service": "Sampler", "from_channel": "data",
+                                  "to_service": "Sink", "to_channel": "in"}]
+    endpoint = next(e for e in topology["endpoints"] if e["service"] == "Sampler")
+    assert endpoint["options"] == {"type": "push", "method": "bind", "autoSubChannel": "false"}
+    port = int(daq_redis_port(daq))
+    raw = subprocess.run(["redis-cli", "-p", str(port), "--raw", "keys", "daq_service:topology:*"],
+                         capture_output=True, text=True).stdout.split()
+    assert sorted(raw) == ["daq_service:topology:endpoint:Sampler:data", "daq_service:topology:endpoint:Sink:in",
+                           "daq_service:topology:link:Sampler:data,Sink:in"]
+    assert operate(daq, "delete_link", from_service="Sampler", from_channel="data",
+                   to_service="Sink", to_channel="in")[0] == 200
+    assert operate(daq, "delete_endpoint", service="Sink", channel="in")[0] == 200
+    assert wait_for(lambda: len(monitor(daq)["topology"]["endpoints"]) == 1)
+
+
+def daq_redis_port(node):
+    return monitor(node)["registry_url"].rsplit(":", 1)[1].split("/")[0]
+
+
+def test_unreachable_redis_is_reported(tmp_path):
+    node = NodeProcess(tmp_path, "N")
+    try:
+        node.configure(node_id="N", device_plugin="nestdaq", device_instances=["daq"])
+        status, _ = operate(node, "configure", registry_url=f"redis://127.0.0.1:{free_port()}/0", metrics_url="")
+        assert status == 200
+        wait_for(lambda: "Redis に接続できません" in monitor(node)["error"])
+        assert node.devices()["N:daq"]["state"] == "unknown"
+        status, body = operate(node, "start_run")
+        assert status == 503
+        log = http("GET", node.url + "/api/operation-log")[1]
+        assert log[0]["operation"] == "start_run" and log[0]["outcome"] == "unreachable"
+    finally:
+        node.stop()
