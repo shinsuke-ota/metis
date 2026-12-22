@@ -1,4 +1,4 @@
-import { ref as _, computed as N, onMounted as Ve, onUnmounted as Oe, openBlock as s, createElementBlock as o, createBlock as Ie, resolveDynamicComponent as Me, withCtx as Te, createTextVNode as y, toDisplayString as a, unref as je, createElementVNode as e, createCommentVNode as E, withDirectives as v, vModelText as x, withModifiers as B, Fragment as f, renderList as h, vModelSelect as V, vModelCheckbox as me, defineComponent as ze, h as Be } from "vue";
+import { ref as _, computed as N, onMounted as Se, onUnmounted as Me, openBlock as s, createElementBlock as o, createBlock as Oe, resolveDynamicComponent as je, withCtx as Ie, createTextVNode as y, toDisplayString as a, unref as Te, createElementVNode as e, createCommentVNode as E, withDirectives as v, vModelText as x, withModifiers as B, Fragment as f, renderList as h, vModelSelect as S, vModelCheckbox as me, defineComponent as ze, h as Be } from "vue";
 const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#152532;--muted:#566b7b;--accent:#1d5f8c;--run:#1e7a46;--ready:#2a6fb0;--idle:#8a5a12;--error:#b3261e;--none:#7b8792;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem;display:grid;gap:1rem}.nestdaq h2,.nestdaq h3{margin:0}.nestdaq h3{font-size:1.05rem;margin-bottom:.4rem}.nestdaq section{background:#fff;border:1px solid var(--line);border-radius:.5rem;padding:.7rem .85rem}.nestdaq button{padding:.35rem .7rem;border-radius:.35rem;border:1px solid var(--line);background:var(--raised);color:var(--text);cursor:pointer}.nestdaq button:disabled{opacity:.5;cursor:default}.nestdaq button.primary{background:var(--run);border-color:var(--run);color:#fff}.nestdaq button.danger{background:var(--error);border-color:var(--error);color:#fff}.nestdaq input,.nestdaq select{padding:.3rem .4rem;border:1px solid var(--line);border-radius:.3rem;font:inherit}.nestdaq table{border-collapse:collapse;width:100%;font-size:.9rem}.nestdaq th,.nestdaq td{text-align:left;padding:.25rem .45rem;border-bottom:1px solid var(--raised);white-space:nowrap}.nestdaq td.num,.nestdaq th.num{text-align:right;font-variant-numeric:tabular-nums}.nestdaq-header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;justify-content:space-between}.nestdaq-header p{margin:0;color:var(--muted);font-size:.9rem}.nestdaq-badge{display:inline-block;padding:.1rem .5rem;border-radius:1rem;font-size:.85rem;font-weight:600;color:#fff;background:var(--none)}.nestdaq-badge[data-state=RUNNING]{background:var(--run)}.nestdaq-badge[data-state=READY],.nestdaq-badge[data-state="DEVICE READY"]{background:var(--ready)}.nestdaq-badge[data-state=IDLE],.nestdaq-badge[data-state=MIXED]{background:var(--idle)}.nestdaq-badge[data-state=ERROR]{background:var(--error)}.nestdaq-run{display:grid;grid-template-columns:auto 1fr;gap:1rem 2rem;align-items:start}.nestdaq-run .numbers{display:grid;gap:.3rem}.nestdaq-run .big{font-size:2rem;font-weight:700;font-variant-numeric:tabular-nums}.nestdaq-run .controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.nestdaq-run .controls button{font-size:1.05rem;padding:.5rem 1.2rem}.nestdaq-job{margin:.5rem 0 0;padding:.4rem .6rem;border-radius:.35rem;background:var(--raised)}.nestdaq-job[data-status=failed]{background:#fbe3e1;color:var(--error)}.nestdaq-job[data-status=succeeded]{background:#e1f3e8}.nestdaq-message{margin:0;color:var(--accent)}.nestdaq-error{margin:0;color:var(--error)}.nestdaq-row{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:.35rem 0}.nestdaq-graph{width:100%;overflow-x:auto}.nestdaq-graph svg{display:block}.nestdaq-graph .node rect{fill:#fff;stroke:var(--line);stroke-width:1.5}.nestdaq-graph .node[data-state=RUNNING] rect{stroke:var(--run);fill:#e8f5ed}.nestdaq-graph .node[data-state=READY] rect,.nestdaq-graph .node[data-state="DEVICE READY"] rect{stroke:var(--ready);fill:#e7f0fa}.nestdaq-graph .node[data-state=ERROR] rect{stroke:var(--error);fill:#fbe3e1}.nestdaq-graph .node[data-state=MIXED] rect,.nestdaq-graph .node[data-state=IDLE] rect{stroke:var(--idle);fill:#fbf1e1}.nestdaq-graph .node[data-selected=true] rect{stroke-width:3}.nestdaq-graph .node text{font-size:13px;fill:var(--text)}.nestdaq-graph .node text.sub{font-size:11px;fill:var(--muted)}.nestdaq-graph .edge path{fill:none;stroke:var(--muted);stroke-width:1.5}.nestdaq-graph .edge text{font-size:11px;fill:var(--muted)}.nestdaq details summary{cursor:pointer;font-weight:600}.nestdaq dialog{border:1px solid var(--line);border-radius:.6rem;padding:1rem;max-width:32rem}.nestdaq dialog label{display:grid;gap:.2rem;margin:.4rem 0}.nestdaq .events{max-height:14rem;overflow:auto;font-size:.85rem}.nestdaq .events td{white-space:normal}.nestdaq .events tr[data-outcome=failed] td,.nestdaq .events tr[data-outcome=cancelled] td{color:var(--error)}@media(max-width:700px){.nestdaq-run{grid-template-columns:1fr}}.nestdaq{box-sizing:border-box;max-width:100%;min-width:0}.nestdaq section{min-width:0;overflow-x:auto}.nestdaq-job strong{font-size:1rem}', Le = { class: "nestdaq" }, Ye = { class: "nestdaq-header" }, Ge = ["data-state"], He = {
   key: 0,
   class: "nestdaq-error"
@@ -9,37 +9,37 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
   key: 2,
   class: "nestdaq-message",
   role: "status"
-}, We = {
+}, Qe = {
   key: 3,
   class: "nestdaq-error",
   role: "alert"
-}, Pe = {
+}, We = {
   class: "nestdaq-run",
   "aria-label": "ラン制御"
-}, Qe = { class: "numbers" }, Fe = { class: "big" }, Je = { class: "controls" }, Ze = ["disabled"], et = ["disabled"], tt = ["disabled"], nt = ["disabled"], lt = ["disabled"], at = {
+}, Fe = { class: "numbers" }, Pe = { class: "big" }, Je = { class: "controls" }, Ze = ["disabled"], et = ["disabled"], tt = ["disabled"], nt = ["disabled"], lt = ["disabled"], at = {
   key: 0,
   class: "nestdaq-error"
 }, st = { class: "nestdaq-row" }, ot = ["data-status"], rt = { key: 0 }, ut = { key: 1 }, dt = ["disabled"], it = { "aria-label": "プロセス" }, vt = { class: "num" }, mt = ["data-state"], pt = ["onClick"], ct = { key: 0 }, bt = {
   key: 0,
   style: { "margin-top": ".6rem" }
-}, ft = ["data-state"], ht = { class: "num" }, _t = { class: "num" }, gt = { class: "num" }, yt = { class: "num" }, kt = { class: "num" }, qt = { class: "num" }, xt = { "aria-label": "トポロジー" }, $t = { class: "nestdaq-graph" }, wt = ["width", "height"], Et = ["d"], Ct = ["x", "y"], Nt = ["data-state", "data-selected", "onClick"], Rt = ["x", "y", "width", "height"], St = ["x", "y"], Dt = ["x", "y"], Ut = ["disabled", "onClick"], Vt = ["disabled", "onClick"], Ot = ["disabled"], It = { style: { "margin-top": ".6rem" } }, Mt = ["disabled", "onClick"], Tt = ["disabled"], jt = { "aria-label": "開始・停止の前後に実行するスクリプト" }, zt = { style: { "white-space": "normal" } }, Bt = ["value", "onInput"], At = { style: { "white-space": "normal" } }, Lt = ["disabled", "onClick"], Yt = ["disabled", "onClick"], Gt = ["disabled", "onClick"], Ht = { "aria-label": "個別コマンド" }, Xt = ["disabled"], Kt = { "aria-label": "操作の記録" }, Wt = { class: "events" }, Pt = ["data-outcome"], Qt = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, Ft = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, Jt = { class: "nestdaq-row" }, Zt = ["disabled"], en = {
+}, ft = ["data-state"], ht = { class: "num" }, _t = { class: "num" }, gt = { class: "num" }, yt = { class: "num" }, kt = { class: "num" }, qt = { class: "num" }, xt = { "aria-label": "トポロジー" }, $t = { class: "nestdaq-graph" }, wt = ["width", "height"], Et = ["d"], Ct = ["x", "y"], Nt = ["data-state", "data-selected", "onClick"], Rt = ["x", "y", "width", "height"], Ut = ["x", "y"], Dt = ["x", "y"], Vt = ["disabled", "onClick"], St = ["disabled", "onClick"], Mt = ["disabled"], Ot = { style: { "margin-top": ".6rem" } }, jt = ["disabled", "onClick"], It = ["disabled"], Tt = { "aria-label": "開始・停止の前後に実行するスクリプト" }, zt = { style: { "white-space": "normal" } }, Bt = ["value", "onInput"], At = { style: { "white-space": "normal" } }, Lt = ["disabled", "onClick"], Yt = ["disabled", "onClick"], Gt = ["disabled", "onClick"], Ht = { "aria-label": "個別コマンド" }, Xt = ["disabled"], Kt = { "aria-label": "操作の記録" }, Qt = { class: "events" }, Wt = ["data-outcome"], Ft = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, Pt = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, Jt = { class: "nestdaq-row" }, Zt = ["disabled"], en = {
   __name: "Contents",
   props: { client: { type: Object, required: !0 } },
   setup(J) {
-    const se = J, u = _({}), Z = _(!1), m = _(!1), A = _(""), T = _(""), R = _(""), O = _(""), L = _("CONNECT"), j = _("all"), Y = _(null), p = _({}), c = _(re()), q = _({ from_service: "", from_channel: "", to_service: "", to_channel: "" }), G = _(""), H = _({}), X = { pre_start: "開始前 (pre-start)", post_start: "開始後 (post-start)", pre_stop: "停止前 (pre-stop)", post_stop: "停止後 (post-stop)" }, pe = { start_run: "ラン開始", stop_run: "ラン停止", run_hook: "スクリプト実行" };
+    const se = J, u = _({}), Z = _(!1), m = _(!1), A = _(""), I = _(""), R = _(""), M = _(""), L = _("CONNECT"), T = _("all"), Y = _(null), p = _({}), c = _(re()), q = _({ from_service: "", from_channel: "", to_service: "", to_channel: "" }), G = _(""), H = _({}), X = { pre_start: "開始前 (pre-start)", post_start: "開始後 (post-start)", pre_stop: "停止前 (pre-stop)", post_stop: "停止後 (post-stop)" }, pe = { start_run: "ラン開始", stop_run: "ラン停止", run_hook: "スクリプト実行" };
     let oe;
     function re() {
       return { service: "", channel: "", type: "push", method: "bind", address: "", transport: "", extra: "" };
     }
-    const k = N(() => Z.value && !!u.value.online), S = N(() => u.value.services ?? []), $ = N(() => u.value.job), z = N(() => $.value?.status === "running"), ue = N(() => S.value.some((l) => (l.counts?.RUNNING ?? 0) > 0)), D = N(() => u.value.topology ?? { endpoints: [], links: [] }), ee = N(() => {
-      const l = new Set(S.value.map((n) => n.service));
+    const k = N(() => Z.value && !!u.value.online), U = N(() => u.value.services ?? []), $ = N(() => u.value.job), z = N(() => $.value?.status === "running"), ue = N(() => U.value.some((l) => (l.counts?.RUNNING ?? 0) > 0)), D = N(() => u.value.topology ?? { endpoints: [], links: [] }), ee = N(() => {
+      const l = new Set(U.value.map((n) => n.service));
       for (const n of D.value.endpoints) l.add(n.service);
       for (const n of D.value.links)
         l.add(n.from_service), l.add(n.to_service);
       return [...l].sort();
-    }), ce = N(() => S.value.reduce((l, n) => l + n.instances.length, 0));
+    }), ce = N(() => U.value.reduce((l, n) => l + n.instances.length, 0));
     function be(l) {
-      const n = S.value.find((r) => r.service === l);
+      const n = U.value.find((r) => r.service === l);
       if (!n || !n.instances.length) return "NONE";
       const t = Object.keys(n.counts);
       return t.length === 1 ? t[0] : t.includes("ERROR") ? "ERROR" : "MIXED";
@@ -57,39 +57,39 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       }
       const r = {};
       for (const d of l) (r[t[d]] ??= []).push(d);
-      const i = 170, w = 54, I = 110, W = 26, P = {};
+      const i = 170, w = 54, O = 110, Q = 26, W = {};
       let ne = 0;
       for (const [d, C] of Object.entries(r))
-        C.forEach((b, U) => {
-          P[b] = { x: 10 + d * (i + I), y: 10 + U * (w + W) };
-        }), ne = Math.max(ne, 10 + C.length * (w + W));
-      const Se = 20 + (Math.max(0, ...Object.keys(r).map(Number)) + 1) * (i + I) - I, De = n.map((d, C) => {
-        const b = P[d.from], U = P[d.to];
-        if (!b || !U) return null;
-        const Q = b.x + i, le = b.y + w / 2, F = U.x, ae = U.y + w / 2, Ue = F <= Q ? `M${b.x + i / 2},${b.y + w} C${b.x + i / 2},${b.y + w + 40} ${U.x + i / 2},${U.y + w + 40} ${U.x + i / 2},${U.y + w}` : `M${Q},${le} C${Q + I / 2},${le} ${F - I / 2},${ae} ${F},${ae}`;
-        return { key: C, d: Ue, label: d.label, lx: (Q + F) / 2, ly: (le + ae) / 2 - 4 };
+        C.forEach((b, V) => {
+          W[b] = { x: 10 + d * (i + O), y: 10 + V * (w + Q) };
+        }), ne = Math.max(ne, 10 + C.length * (w + Q));
+      const Ue = 20 + (Math.max(0, ...Object.keys(r).map(Number)) + 1) * (i + O) - O, De = n.map((d, C) => {
+        const b = W[d.from], V = W[d.to];
+        if (!b || !V) return null;
+        const F = b.x + i, le = b.y + w / 2, P = V.x, ae = V.y + w / 2, Ve = P <= F ? `M${b.x + i / 2},${b.y + w} C${b.x + i / 2},${b.y + w + 40} ${V.x + i / 2},${V.y + w + 40} ${V.x + i / 2},${V.y + w}` : `M${F},${le} C${F + O / 2},${le} ${P - O / 2},${ae} ${P},${ae}`;
+        return { key: C, d: Ve, label: d.label, lx: (F + P) / 2, ly: (le + ae) / 2 - 4 };
       }).filter(Boolean);
       return {
         nodes: l.map((d) => ({
           name: d,
-          ...P[d],
+          ...W[d],
           W: i,
           H: w,
           state: be(d),
-          count: S.value.find((C) => C.service === d)?.instances.length ?? 0
+          count: U.value.find((C) => C.service === d)?.instances.length ?? 0
         })),
         paths: De,
-        width: Math.max(Se, 200),
+        width: Math.max(Ue, 200),
         height: Math.max(ne, 80)
       };
-    }), fe = N(() => S.value.find((l) => l.service === O.value)?.instances ?? []);
+    }), fe = N(() => U.value.find((l) => l.service === M.value)?.instances ?? []);
     async function g(l, n = {}, t) {
-      m.value = !0, A.value = "", T.value = "";
+      m.value = !0, A.value = "", I.value = "";
       try {
         const r = await se.client.request(l, n);
         return A.value = t ? t(r) : "受け付けました。", r;
       } catch (r) {
-        return T.value = r.message, null;
+        return I.value = r.message, null;
       } finally {
         m.value = !1;
       }
@@ -106,14 +106,14 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
     function ge() {
       const l = Number(R.value);
       if (!Number.isInteger(l) || l < 0) {
-        T.value = "ラン番号は 0 以上の整数です";
+        I.value = "ラン番号は 0 以上の整数です";
         return;
       }
       g("set_run_number", { run_number: l }, (n) => `次のラン番号を ${n.run_number} にしました。`), R.value = "";
     }
     function ye() {
-      const l = j.value === "all" ? ["all"] : [j.value];
-      confirm(`${L.value} を ${j.value} に送りますか？`) && g(
+      const l = T.value === "all" ? ["all"] : [T.value];
+      confirm(`${L.value} を ${T.value} に送りますか？`) && g(
         "change_state",
         { command: L.value, services: l },
         (n) => `${n.command} を送りました（受信プロセス数 ${n.receivers}）。`
@@ -159,7 +159,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
         method: t,
         address: r,
         transport: i,
-        extra: Object.entries(w).map(([I, W]) => `${I}=${W}`).join(" ")
+        extra: Object.entries(w).map(([O, Q]) => `${O}=${Q}`).join(" ")
       };
     }
     function Ee() {
@@ -191,7 +191,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
     function ve(l) {
       return D.value.endpoints.filter((n) => n.service === l).map((n) => n.channel);
     }
-    function M(l, n = 1) {
+    function j(l, n = 1) {
       return typeof l == "number" ? l.toFixed(n) : "–";
     }
     function te(l) {
@@ -199,14 +199,14 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       const n = new Date(l);
       return Number.isNaN(n.getTime()) ? l : n.toLocaleString();
     }
-    return Ve(() => {
+    return Se(() => {
       oe = se.client.subscribe("nestdaq", (l) => {
         Z.value = !!l.connected, "online" in l && (u.value = l);
       });
-    }), Oe(() => oe?.()), (l, n) => (s(), o("article", Le, [
-      (s(), Ie(Me("style"), null, {
-        default: Te(() => [
-          y(a(je(Ae)), 1)
+    }), Me(() => oe?.()), (l, n) => (s(), o("article", Le, [
+      (s(), Oe(je("style"), null, {
+        default: Ie(() => [
+          y(a(Te(Ae)), 1)
         ]),
         _: 1
       })),
@@ -229,11 +229,11 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       u.value.error ? (s(), o("p", He, a(u.value.error), 1)) : E("", !0),
       u.value.metrics_error ? (s(), o("p", Xe, a(u.value.metrics_error), 1)) : E("", !0),
       A.value ? (s(), o("p", Ke, a(A.value), 1)) : E("", !0),
-      T.value ? (s(), o("p", We, a(T.value), 1)) : E("", !0),
-      e("section", Pe, [
-        e("div", Qe, [
+      I.value ? (s(), o("p", Qe, a(I.value), 1)) : E("", !0),
+      e("section", We, [
+        e("div", Fe, [
           n[26] || (n[26] = e("span", null, "次のラン番号", -1)),
-          e("span", Fe, a(u.value.run_number ?? "–"), 1),
+          e("span", Pe, a(u.value.run_number ?? "–"), 1),
           e("span", null, "最後に開始したラン: " + a(u.value.latest_run_number ?? "–"), 1)
         ]),
         e("div", null, [
@@ -326,7 +326,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ])
           ], -1)),
           e("tbody", null, [
-            (s(!0), o(f, null, h(S.value, (t) => (s(), o("tr", {
+            (s(!0), o(f, null, h(U.value, (t) => (s(), o("tr", {
               key: t.service
             }, [
               e("td", null, a(t.service), 1),
@@ -342,16 +342,16 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               e("td", null, [
                 e("button", {
                   type: "button",
-                  onClick: (r) => O.value = O.value === t.service ? "" : t.service
-                }, a(O.value === t.service ? "閉じる" : "詳細"), 9, pt)
+                  onClick: (r) => M.value = M.value === t.service ? "" : t.service
+                }, a(M.value === t.service ? "閉じる" : "詳細"), 9, pt)
               ])
             ]))), 128)),
-            S.value.length ? E("", !0) : (s(), o("tr", ct, [...n[28] || (n[28] = [
+            U.value.length ? E("", !0) : (s(), o("tr", ct, [...n[28] || (n[28] = [
               e("td", { colspan: "4" }, "登録されているプロセスはありません。", -1)
             ])]))
           ])
         ]),
-        O.value ? (s(), o("table", bt, [
+        M.value ? (s(), o("table", bt, [
           n[30] || (n[30] = e("thead", null, [
             e("tr", null, [
               e("th", null, "インスタンス"),
@@ -378,12 +378,12 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
                 }, a(t.state), 9, ft)
               ]),
               e("td", null, a(t.host || "") + " " + a(t.ip ? `(${t.ip})` : ""), 1),
-              e("td", ht, a(M(t.cpu)), 1),
-              e("td", _t, a(M(t.ram)), 1),
-              e("td", gt, a(M(t.msg_in, 0)), 1),
-              e("td", yt, a(M(t.msg_out, 0)), 1),
-              e("td", kt, a(M(t.mb_in, 3)), 1),
-              e("td", qt, a(M(t.mb_out, 3)), 1),
+              e("td", ht, a(j(t.cpu)), 1),
+              e("td", _t, a(j(t.ram)), 1),
+              e("td", gt, a(j(t.msg_in, 0)), 1),
+              e("td", yt, a(j(t.msg_out, 0)), 1),
+              e("td", kt, a(j(t.mb_in, 3)), 1),
+              e("td", qt, a(j(t.mb_out, 3)), 1),
               e("td", null, a(t.updated), 1)
             ]))), 128))
           ])
@@ -432,9 +432,9 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               key: t.name,
               class: "node",
               "data-state": t.state,
-              "data-selected": O.value === t.name,
+              "data-selected": M.value === t.name,
               style: { cursor: "pointer" },
-              onClick: (r) => O.value = t.name
+              onClick: (r) => M.value = t.name
             }, [
               e("rect", {
                 x: t.x,
@@ -446,7 +446,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               e("text", {
                 x: t.x + 10,
                 y: t.y + 21
-              }, a(t.name), 9, St),
+              }, a(t.name), 9, Ut),
               e("text", {
                 class: "sub",
                 x: t.x + 10,
@@ -485,12 +485,12 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
                     type: "button",
                     disabled: m.value,
                     onClick: (r) => we(t)
-                  }, "編集", 8, Ut),
+                  }, "編集", 8, Vt),
                   e("button", {
                     type: "button",
                     disabled: m.value,
                     onClick: (r) => Ce(t)
-                  }, "削除", 8, Vt)
+                  }, "削除", 8, St)
                 ])
               ]))), 128))
             ])
@@ -520,7 +520,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             }, [
               (s(), o(f, null, h(["push", "pull", "pub", "sub", "req", "rep", "dealer", "router", "pair"], (t) => e("option", { key: t }, a(t), 1)), 64))
             ], 512), [
-              [V, c.value.type]
+              [S, c.value.type]
             ]),
             v(e("select", {
               "onUpdate:modelValue": n[7] || (n[7] = (t) => c.value.method = t)
@@ -528,7 +528,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               e("option", null, "bind", -1),
               e("option", null, "connect", -1)
             ])], 512), [
-              [V, c.value.method]
+              [S, c.value.method]
             ]),
             v(e("input", {
               "onUpdate:modelValue": n[8] || (n[8] = (t) => c.value.address = t),
@@ -554,9 +554,9 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             e("button", {
               type: "submit",
               disabled: !k.value || m.value
-            }, "エンドポイントを保存", 8, Ot)
+            }, "エンドポイントを保存", 8, Mt)
           ], 32),
-          e("table", It, [
+          e("table", Ot, [
             n[35] || (n[35] = e("thead", null, [
               e("tr", null, [
                 e("th", null, "接続元"),
@@ -575,7 +575,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
                     type: "button",
                     disabled: m.value,
                     onClick: (r) => Re(t)
-                  }, "削除", 8, Mt)
+                  }, "削除", 8, jt)
                 ])
               ]))), 128))
             ])
@@ -594,7 +594,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               }, "接続元サービス", -1)),
               (s(!0), o(f, null, h(ee.value, (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
             ], 512), [
-              [V, q.value.from_service]
+              [S, q.value.from_service]
             ]),
             v(e("select", {
               "onUpdate:modelValue": n[12] || (n[12] = (t) => q.value.from_channel = t),
@@ -606,7 +606,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               }, "チャネル", -1)),
               (s(!0), o(f, null, h(ve(q.value.from_service), (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
             ], 512), [
-              [V, q.value.from_channel]
+              [S, q.value.from_channel]
             ]),
             n[40] || (n[40] = y(" → ", -1)),
             v(e("select", {
@@ -619,7 +619,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               }, "接続先サービス", -1)),
               (s(!0), o(f, null, h(ee.value, (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
             ], 512), [
-              [V, q.value.to_service]
+              [S, q.value.to_service]
             ]),
             v(e("select", {
               "onUpdate:modelValue": n[14] || (n[14] = (t) => q.value.to_channel = t),
@@ -631,19 +631,19 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               }, "チャネル", -1)),
               (s(!0), o(f, null, h(ve(q.value.to_service), (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
             ], 512), [
-              [V, q.value.to_channel]
+              [S, q.value.to_channel]
             ]),
             e("button", {
               type: "submit",
               disabled: !k.value || m.value
-            }, "リンクを追加", 8, Tt)
+            }, "リンクを追加", 8, It)
           ], 32)
         ])
       ]),
-      e("section", jt, [
+      e("section", Tt, [
         e("details", null, [
           n[43] || (n[43] = e("summary", null, "開始・停止の前後に実行するスクリプト", -1)),
-          e("p", null, "設定は Redis の run_info:*_script に保存され、以前の metis_vue と共通です。実行ファイルは絶対パスで書き、引数を続けられます（シェルは通しません）。 実行できるのは " + a(u.value.allowed_dirs?.length ? u.value.allowed_dirs.join(", ") : "（このノードのホストで METIS_PROCESS_ALLOWED_DIRS が未設定のため実行できません）") + " の中のファイルだけです。 環境変数 METIS_HOOK、METIS_RUN_NUMBER、NESTDAQ_REGISTRY_URL を渡します。制限時間は " + a(u.value.hook_timeout) + " 秒です。pre-start が失敗すると開始を中止し、その他の失敗は報告して続けます。", 1),
+          e("p", null, "設定は Redis の run_info:*_script に保存され、以前の metis_vue と共通です。実行ファイルは絶対パスで書き、引数を続けられます（シェルは通しません）。 実行できるのは " + a(u.value.allowed_dirs?.length ? u.value.allowed_dirs.join(", ") : "（未設定：このプラグインを担当するノードの /setup で「プログラムを実行できるディレクトリ」を設定してください）") + " の中のファイルだけです。 環境変数 METIS_HOOK、METIS_RUN_NUMBER、NESTDAQ_REGISTRY_URL を渡します。制限時間は " + a(u.value.hook_timeout) + " 秒です。pre-start が失敗すると開始を中止し、その他の失敗は報告して続けます。", 1),
           e("table", null, [
             e("tbody", null, [
               (s(), o(f, null, h(X, (t, r) => e("tr", { key: r }, [
@@ -693,17 +693,17 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             }, [
               (s(!0), o(f, null, h(u.value.commands ?? [], (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
             ], 512), [
-              [V, L.value]
+              [S, L.value]
             ]),
             v(e("select", {
-              "onUpdate:modelValue": n[16] || (n[16] = (t) => j.value = t)
+              "onUpdate:modelValue": n[16] || (n[16] = (t) => T.value = t)
             }, [
               n[44] || (n[44] = e("option", { value: "all" }, "all", -1)),
-              (s(!0), o(f, null, h(S.value, (t) => (s(), o("option", {
+              (s(!0), o(f, null, h(U.value, (t) => (s(), o("option", {
                 key: t.service
               }, a(t.service), 1))), 128))
             ], 512), [
-              [V, j.value]
+              [S, T.value]
             ]),
             e("button", {
               type: "submit",
@@ -715,7 +715,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       ]),
       e("section", Kt, [
         n[47] || (n[47] = e("h3", null, "このプラグインが行った操作", -1)),
-        e("div", Wt, [
+        e("div", Qt, [
           e("table", null, [
             e("tbody", null, [
               (s(!0), o(f, null, h(u.value.events ?? [], (t, r) => (s(), o("tr", {
@@ -726,7 +726,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
                 e("td", null, a(t.action), 1),
                 e("td", null, a(t.outcome), 1),
                 e("td", null, a(t.detail), 1)
-              ], 8, Pt))), 128))
+              ], 8, Wt))), 128))
             ])
           ])
         ]),
@@ -787,7 +787,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               [x, p.value.step_timeout]
             ])
           ]),
-          e("label", Qt, [
+          e("label", Ft, [
             v(e("input", {
               "onUpdate:modelValue": n[21] || (n[21] = (t) => p.value.auto_increment = t),
               type: "checkbox"
@@ -796,7 +796,7 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ]),
             n[53] || (n[53] = y(" 停止後にラン番号を 1 増やす", -1))
           ]),
-          e("label", Ft, [
+          e("label", Pt, [
             v(e("input", {
               "onUpdate:modelValue": n[22] || (n[22] = (t) => p.value.stop_to_idle = t),
               type: "checkbox"

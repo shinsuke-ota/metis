@@ -6,11 +6,10 @@ program is started in its own session with its output appended to a log file
 next to the node database, so it keeps running, and is found again, when the
 node itself restarts.
 
-Programs can only be taken from the directories the host administrator lists in
-the ``METIS_PROCESS_ALLOWED_DIRS`` environment variable (separated by ``:``).
-Without it the plugin can show nothing but refuses every configuration: the
-settings screen is open to everyone who can reach the node, so the set of
-programs it may run is decided on the host itself.
+Programs can only be taken from the allowed directories of the node settings
+("プログラムを実行できるディレクトリ" in /setup) or the ``METIS_PROCESS_ALLOWED_DIRS``
+environment variable; see devices/programs.py. With neither, every
+configuration is refused.
 """
 import asyncio
 import os

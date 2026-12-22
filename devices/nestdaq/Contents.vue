@@ -378,7 +378,7 @@ onUnmounted(() => unsubscribe?.());
       <details>
         <summary>開始・停止の前後に実行するスクリプト</summary>
         <p>設定は Redis の run_info:*_script に保存され、以前の metis_vue と共通です。実行ファイルは絶対パスで書き、引数を続けられます（シェルは通しません）。
-          実行できるのは {{ data.allowed_dirs?.length ? data.allowed_dirs.join(', ') : '（このノードのホストで METIS_PROCESS_ALLOWED_DIRS が未設定のため実行できません）' }} の中のファイルだけです。
+          実行できるのは {{ data.allowed_dirs?.length ? data.allowed_dirs.join(', ') : '（未設定：このプラグインを担当するノードの /setup で「プログラムを実行できるディレクトリ」を設定してください）' }} の中のファイルだけです。
           環境変数 METIS_HOOK、METIS_RUN_NUMBER、NESTDAQ_REGISTRY_URL を渡します。制限時間は {{ data.hook_timeout }} 秒です。pre-start が失敗すると開始を中止し、その他の失敗は報告して続けます。</p>
         <table>
           <tbody>

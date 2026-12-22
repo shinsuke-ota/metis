@@ -133,7 +133,7 @@
       }
     },
     "set_hook": {
-      "description": "pre/post スクリプトのコマンドを設定（run_info:<name>_script、旧 metis_vue と共通）。空文字で解除。実行ファイルはホストの METIS_PROCESS_ALLOWED_DIRS 内に限る",
+      "description": "pre/post スクリプトのコマンドを設定（run_info:<name>_script、旧 metis_vue と共通）。空文字で解除。実行ファイルはノード設定の「プログラムを実行できるディレクトリ」内に限る",
       "parameters": {
         "type": "object",
         "properties": {

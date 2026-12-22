@@ -38,18 +38,24 @@ def programs(tmp_path, monkeypatch):
     outside = tmp_path / "outside.sh"
     outside.write_text("#!/bin/sh\nexit 0\n")
     outside.chmod(0o755)
-    monkeypatch.setenv("METIS_PROCESS_ALLOWED_DIRS", str(bin_dir))
-    return {"worker": str(worker), "crash": str(crash), "outside": str(outside), "launcher": str(launcher)}
+    monkeypatch.delenv("METIS_PROCESS_ALLOWED_DIRS", raising=False)
+    return {"bin": str(bin_dir), "worker": str(worker), "crash": str(crash), "outside": str(outside), "launcher": str(launcher)}
 
 
-def start_node(tmp_path):
+def start_node(tmp_path, programs):
     node = NodeProcess(tmp_path, "H")
+    status, body = http("PUT", node.url + "/api/config", {"node_id": "H", "allowed_program_dirs": ["relative"]})
+    assert status == 422 and "絶対パス" in body["detail"]
     node.configure(node_id="H", device_plugin="process", device_instances=["proc"])
+    status, body = operate(node, "configure", processes=[{"name": "x", "command": [programs["worker"]]}])
+    assert status == 400 and "ディレクトリ" in body["detail"]  # nothing allowed yet
+    node.configure(node_id="H", device_plugin="process", device_instances=["proc"],
+                   allowed_program_dirs=[programs["bin"]])
     return node
 
 
 def test_start_stop_crash_and_adoption(tmp_path, programs):
-    node = start_node(tmp_path)
+    node = start_node(tmp_path, programs)
     try:
         status, body = operate(node, "configure", processes=[{"name": "x", "command": [programs["outside"]]}])
         assert status == 400 and "許可されたディレクトリ" in body["detail"]
@@ -91,7 +97,7 @@ def test_start_stop_crash_and_adoption(tmp_path, programs):
 
 
 def test_stop_waits_for_the_whole_process_group(tmp_path, programs):
-    node = start_node(tmp_path)
+    node = start_node(tmp_path, programs)
     try:
         assert operate(node, "configure", processes=[
             {"name": "launch", "command": [programs["launcher"]], "cwd": str(tmp_path),

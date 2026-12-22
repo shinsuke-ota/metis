@@ -36,7 +36,7 @@
 
 以前の metis_vue / metis_fastapi と同じ Redis キー `run_info:pre_start_script`、`run_info:post_start_script`、`run_info:pre_stop_script`、`run_info:post_stop_script` にコマンドを置きます。画面の「開始・停止の前後に実行するスクリプト」か `set_hook {name, command}` で設定し、`run_hook {name}` で 1 つだけ実行することもできます。
 
-- スクリプトは NestDAQ プラグインを担当するノードのホストで実行します。実行ファイルは絶対パスで、そのホストの `METIS_PROCESS_ALLOWED_DIRS` の中にあるものに限ります（設定時と実行時の両方で確かめます）。引数は続けて書けますが、シェルは通しません。パイプなどが必要ならスクリプトの中に書いてください。
+- スクリプトは NestDAQ プラグインを担当するノードのホストで実行します。実行ファイルは絶対パスで、そのノードの設定（`/setup` の「プログラムを実行できるディレクトリ」、または環境変数 `METIS_PROCESS_ALLOWED_DIRS`）に挙げたディレクトリの中にあるものに限ります（設定時と実行時の両方で確かめます）。引数は続けて書けますが、シェルは通しません。パイプなどが必要ならスクリプトの中に書いてください。
 - 環境変数 `METIS_HOOK`、`METIS_RUN_NUMBER`、`METIS_SERVICES`、`NESTDAQ_REGISTRY_URL`、`NESTDAQ_METRICS_URL` を渡します。出力と終了コードは操作ログに残ります。
 - pre-start が失敗（0 以外で終了、制限時間超過）すると、状態遷移コマンドを送らずに開始を中止します。post-start、pre-stop、post-stop の失敗は報告して続けます（停止を止めないため）。
 - 以前の版がスクリプトの前後で行っていたスケーラーの suspend/resume と、一定時間ごとにランを切り替える auto run change はまだ移植していません。

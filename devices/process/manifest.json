@@ -4,7 +4,7 @@
   "title": "プロセス管理",
   "entry": "process.js",
   "operations": {
-    "configure": {"description": "起動するプログラムの一覧を置き換える。実行ファイルはホストの METIS_PROCESS_ALLOWED_DIRS 内に限る", "parameters": {"type": "object", "properties": {"processes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}, "label": {"type": "string"}, "command": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "実行ファイルの絶対パスと引数"}, "cwd": {"type": "string"}, "env": {"type": "object", "additionalProperties": {"type": "string"}}}, "required": ["name", "command"]}}}, "required": ["processes"]}},
+    "configure": {"description": "起動するプログラムの一覧を置き換える。実行ファイルはノード設定の「プログラムを実行できるディレクトリ」内に限る", "parameters": {"type": "object", "properties": {"processes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}, "label": {"type": "string"}, "command": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "実行ファイルの絶対パスと引数"}, "cwd": {"type": "string"}, "env": {"type": "object", "additionalProperties": {"type": "string"}}}, "required": ["name", "command"]}}}, "required": ["processes"]}},
     "start": {"description": "プロセスを起動", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
     "stop": {"description": "プロセスに SIGTERM を送り、10 秒で終わらなければ SIGKILL。受け付けるとすぐ返り、終了は監視値で確認する", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
     "start_all": {"description": "停止中のプロセスをすべて起動", "parameters": {"type": "object", "properties": {}, "required": []}},

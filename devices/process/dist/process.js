@@ -1,8 +1,8 @@
-import { ref as d, onMounted as I, onUnmounted as T, openBlock as o, createElementBlock as r, createBlock as j, resolveDynamicComponent as B, withCtx as P, createTextVNode as k, toDisplayString as s, unref as V, createElementVNode as e, createCommentVNode as p, Fragment as q, renderList as A, withDirectives as M, vModelText as R, defineComponent as U, h as F } from "vue";
-const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#b3261e;border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem;background:#f5f8fb;color:#152532;display:grid;gap:.8rem}.process-panel h2,.process-panel p{margin:0}.process-panel table{border-collapse:collapse;width:100%;font-size:.9rem}.process-panel th,.process-panel td{text-align:left;padding:.3rem .45rem;border-bottom:1px solid #e3eaf0;vertical-align:top}.process-panel code{font-size:.85rem;word-break:break-all}.process-panel button{padding:.3rem .65rem;border-radius:.35rem;border:1px solid var(--line);background:#e6edf3;color:#152532;cursor:pointer}.process-panel strong{font-size:1rem}.process-panel button:disabled{opacity:.5;cursor:default}.process-panel .state{display:inline-block;padding:.1rem .5rem;border-radius:1rem;color:#fff;background:#7b8792;font-size:.85rem}.process-panel .state[data-state=running]{background:var(--run)}.process-panel .state[data-state=crashed]{background:var(--error)}.process-panel .error{color:var(--error)}.process-panel .note{color:var(--muted);font-size:.88rem}.process-panel textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:.85rem}.process-panel pre{max-height:20rem;overflow:auto;background:#0f1b24;color:#d8e6ef;padding:.6rem;border-radius:.4rem;font-size:.8rem;white-space:pre-wrap}.process-panel .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}", W = { class: "process-panel" }, G = {
+import { ref as d, onMounted as E, onUnmounted as L, openBlock as o, createElementBlock as r, createBlock as T, resolveDynamicComponent as V, withCtx as q, createTextVNode as k, toDisplayString as s, unref as I, createElementVNode as e, createCommentVNode as p, Fragment as P, renderList as A, withDirectives as M, vModelText as U, defineComponent as F, h as Q } from "vue";
+const G = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#b3261e;border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem;background:#f5f8fb;color:#152532;display:grid;gap:.8rem}.process-panel h2,.process-panel p{margin:0}.process-panel table{border-collapse:collapse;width:100%;font-size:.9rem}.process-panel th,.process-panel td{text-align:left;padding:.3rem .45rem;border-bottom:1px solid #e3eaf0;vertical-align:top}.process-panel code{font-size:.85rem;word-break:break-all}.process-panel button{padding:.3rem .65rem;border-radius:.35rem;border:1px solid var(--line);background:#e6edf3;color:#152532;cursor:pointer}.process-panel strong{font-size:1rem}.process-panel button:disabled{opacity:.5;cursor:default}.process-panel .state{display:inline-block;padding:.1rem .5rem;border-radius:1rem;color:#fff;background:#7b8792;font-size:.85rem}.process-panel .state[data-state=running]{background:var(--run)}.process-panel .state[data-state=crashed]{background:var(--error)}.process-panel .error{color:var(--error)}.process-panel .note{color:var(--muted);font-size:.88rem}.process-panel textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:.85rem}.process-panel pre{max-height:20rem;overflow:auto;background:#0f1b24;color:#d8e6ef;padding:.6rem;border-radius:.4rem;font-size:.8rem;white-space:pre-wrap}.process-panel .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}", H = { class: "process-panel" }, K = {
   class: "row",
   style: { "justify-content": "space-between" }
-}, H = { class: "row" }, K = ["disabled"], X = ["disabled"], Y = ["disabled"], Z = {
+}, R = { class: "row" }, W = ["disabled"], X = ["disabled"], Y = ["disabled"], Z = {
   key: 0,
   class: "error"
 }, ee = {
@@ -12,17 +12,17 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
   key: 2,
   class: "error",
   role: "alert"
-}, ne = ["data-state"], le = { key: 0 }, se = { class: "row" }, oe = ["disabled", "onClick"], ae = ["disabled", "onClick"], re = ["disabled", "onClick"], ue = { key: 0 }, de = { key: 3 }, ie = { class: "row" }, ce = ["disabled"], pe = { key: 4 }, be = { class: "note" }, ve = { class: "row" }, fe = ["disabled"], me = { class: "note" }, _e = {
+}, ne = ["data-state"], le = { key: 0 }, se = { class: "row" }, oe = ["disabled", "onClick"], ae = ["disabled", "onClick"], re = ["disabled", "onClick"], ue = { key: 0 }, de = { key: 3 }, ie = { class: "row" }, ce = ["disabled"], pe = { key: 4 }, be = { class: "note" }, ve = { class: "row" }, fe = ["disabled"], me = { class: "note" }, ge = {
   __name: "Contents",
   props: { client: { type: Object, required: !0 } },
   setup(h) {
-    const w = h, i = d(!1), c = d({ processes: [], allowed_dirs: [] }), a = d(!1), _ = d(""), f = d(""), g = d(!1), b = d(""), m = d(""), x = d("");
+    const w = h, i = d(!1), c = d({ processes: [], allowed_dirs: [] }), a = d(!1), g = d(""), f = d(""), _ = d(!1), b = d(""), m = d(""), x = d("");
     let C;
     async function v(t, n, l) {
-      a.value = !0, _.value = "", f.value = "";
+      a.value = !0, g.value = "", f.value = "";
       try {
         const u = await w.client.request(t, n);
-        return _.value = l ? l(u) : "", u;
+        return g.value = l ? l(u) : "", u;
       } catch (u) {
         return f.value = u.message, null;
       } finally {
@@ -32,11 +32,11 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
     function $(t) {
       return t.stopping ? "stopping" : t.running ? "running" : t.unexpected_exit ? "crashed" : "stopped";
     }
-    const D = { stopping: "停止中…", running: "実行中", crashed: "異常終了", stopped: "停止" };
-    function O() {
-      b.value = JSON.stringify(c.value.processes.map(({ name: t, label: n, command: l, cwd: u, env: y }) => ({ name: t, label: n, command: l, cwd: u, env: y })), null, 2), g.value = !0;
+    const z = { stopping: "停止中…", running: "実行中", crashed: "異常終了", stopped: "停止" };
+    function D() {
+      b.value = JSON.stringify(c.value.processes.map(({ name: t, label: n, command: l, cwd: u, env: y }) => ({ name: t, label: n, command: l, cwd: u, env: y })), null, 2), _.value = !0;
     }
-    async function z() {
+    async function O() {
       let t;
       try {
         t = JSON.parse(b.value);
@@ -44,9 +44,9 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
         f.value = `JSON の誤り: ${n.message}`;
         return;
       }
-      await v("configure", { processes: t }, () => "一覧を保存しました。") && (g.value = !1);
+      await v("configure", { processes: t }, () => "一覧を保存しました。") && (_.value = !1);
     }
-    function E() {
+    function J() {
       let t = [];
       try {
         t = JSON.parse(b.value || "[]");
@@ -56,53 +56,53 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
       const n = c.value.allowed_dirs[0] ?? "/opt/nestdaq/bin";
       t.push({ name: `Sampler-${t.length}`, label: "", command: [`${n}/start_device.sh`, "Sampler"], cwd: "" }), b.value = JSON.stringify(t, null, 2);
     }
-    function J(t) {
+    function j(t) {
       confirm(`${t.name}（PID ${t.pid}）を停止しますか？`) && v("stop", { name: t.name }, () => `${t.name} に停止を指示しました。`);
     }
-    function L() {
+    function B() {
       confirm("実行中のプロセスをすべて停止しますか？") && v("stop_all", {}, () => "停止を指示しました。");
     }
-    async function S(t) {
+    async function N(t) {
       m.value = t;
       const n = await v("tail", { name: t, lines: 200 });
       x.value = n ? n.text || "（出力なし）" : "";
     }
-    function N(t) {
+    function S(t) {
       return t ? new Date(t).toLocaleString() : "";
     }
-    return I(() => {
+    return E(() => {
       C = w.client.subscribe("processes", (t) => {
         i.value = !!t.connected, "processes" in t && (c.value = t);
       });
-    }), T(() => C?.()), (t, n) => (o(), r("article", W, [
-      (o(), j(B("style"), null, {
-        default: P(() => [
-          k(s(V(Q)), 1)
+    }), L(() => C?.()), (t, n) => (o(), r("article", H, [
+      (o(), T(V("style"), null, {
+        default: q(() => [
+          k(s(I(G)), 1)
         ]),
         _: 1
       })),
-      e("header", G, [
+      e("header", K, [
         n[5] || (n[5] = e("h2", null, "プロセス管理", -1)),
-        e("div", H, [
+        e("div", R, [
           e("button", {
             type: "button",
             disabled: !i.value || a.value,
             onClick: n[0] || (n[0] = (l) => v("start_all", {}, () => "停止中のプロセスを起動しました。"))
-          }, "すべて起動", 8, K),
+          }, "すべて起動", 8, W),
           e("button", {
             type: "button",
             disabled: !i.value || a.value,
-            onClick: L
+            onClick: B
           }, "すべて停止", 8, X),
           e("button", {
             type: "button",
             disabled: !i.value || a.value,
-            onClick: O
+            onClick: D
           }, "一覧を編集", 8, Y)
         ])
       ]),
       i.value ? p("", !0) : (o(), r("p", Z, "ノードに接続していません。")),
-      _.value ? (o(), r("p", ee, s(_.value), 1)) : p("", !0),
+      g.value ? (o(), r("p", ee, s(g.value), 1)) : p("", !0),
       f.value ? (o(), r("p", te, s(f.value), 1)) : p("", !0),
       e("table", null, [
         n[9] || (n[9] = e("thead", null, [
@@ -116,7 +116,7 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
           ])
         ], -1)),
         e("tbody", null, [
-          (o(!0), r(q, null, A(c.value.processes, (l) => (o(), r("tr", {
+          (o(!0), r(P, null, A(c.value.processes, (l) => (o(), r("tr", {
             key: l.name
           }, [
             e("td", null, [
@@ -128,7 +128,7 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
               e("span", {
                 class: "state",
                 "data-state": $(l)
-              }, s(D[$(l)]), 9, ne),
+              }, s(z[$(l)]), 9, ne),
               l.adopted ? (o(), r("small", le, [...n[7] || (n[7] = [
                 e("br", null, null, -1),
                 k("（再起動前から実行中）", -1)
@@ -139,7 +139,7 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
               e("code", null, s(l.command.join(" ")), 1)
             ]),
             e("td", null, [
-              e("small", null, s(l.running ? N(l.started_at) : l.exited_at ? `${N(l.exited_at)} exit ${l.exit_code ?? "?"}` : ""), 1)
+              e("small", null, s(l.running ? S(l.started_at) : l.exited_at ? `${S(l.exited_at)} exit ${l.exit_code ?? "?"}` : ""), 1)
             ]),
             e("td", null, [
               e("div", se, [
@@ -151,12 +151,12 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
                 e("button", {
                   type: "button",
                   disabled: !i.value || a.value || !l.running || l.stopping,
-                  onClick: (u) => J(l)
+                  onClick: (u) => j(l)
                 }, "停止", 8, ae),
                 e("button", {
                   type: "button",
                   disabled: !i.value || a.value,
-                  onClick: (u) => S(l.name)
+                  onClick: (u) => N(l.name)
                 }, "出力", 8, re)
               ])
             ])
@@ -172,7 +172,7 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
           e("button", {
             type: "button",
             disabled: a.value,
-            onClick: n[1] || (n[1] = (l) => S(m.value))
+            onClick: n[1] || (n[1] = (l) => N(m.value))
           }, "更新", 8, ce),
           e("button", {
             type: "button",
@@ -181,28 +181,28 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
         ]),
         e("pre", null, s(x.value), 1)
       ])) : p("", !0),
-      g.value ? (o(), r("div", pe, [
-        e("p", be, "name（英数字）、command（実行ファイルの絶対パスと引数の配列）、cwd（任意）、label（任意）、env（任意の環境変数）を並べた JSON です。 実行できるのは " + s(c.value.allowed_dirs.length ? c.value.allowed_dirs.join(", ") : "（未設定：このホストの METIS_PROCESS_ALLOWED_DIRS を設定してください）") + " の中のファイルだけです。", 1),
+      _.value ? (o(), r("div", pe, [
+        e("p", be, "name（英数字）、command（実行ファイルの絶対パスと引数の配列）、cwd（任意）、label（任意）、env（任意の環境変数）を並べた JSON です。 実行できるのは " + s(c.value.allowed_dirs.length ? c.value.allowed_dirs.join(", ") : "（未設定：このノードの /setup で「プログラムを実行できるディレクトリ」を設定してください）") + " の中のファイルだけです。", 1),
         M(e("textarea", {
           "onUpdate:modelValue": n[3] || (n[3] = (l) => b.value = l),
           rows: "12",
           spellcheck: "false"
         }, null, 512), [
-          [R, b.value]
+          [U, b.value]
         ]),
         e("div", ve, [
           e("button", {
             type: "button",
             disabled: a.value,
-            onClick: z
+            onClick: O
           }, "保存", 8, fe),
           e("button", {
             type: "button",
-            onClick: E
+            onClick: J
           }, "NestDAQ デバイスの例を追加"),
           e("button", {
             type: "button",
-            onClick: n[4] || (n[4] = (l) => g.value = !1)
+            onClick: n[4] || (n[4] = (l) => _.value = !1)
           }, "取り消し")
         ])
       ])) : p("", !0),
@@ -211,9 +211,9 @@ const Q = ".process-panel{--line:#b9c8d4;--muted:#566b7b;--run:#1e7a46;--error:#
   }
 };
 function ye(h) {
-  return U({
+  return F({
     setup() {
-      return () => F(_e, { client: h });
+      return () => Q(ge, { client: h });
     }
   });
 }

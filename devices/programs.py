@@ -1,17 +1,45 @@
-"""Which programs a node may run on its host, decided on the host itself.
+"""Which programs a node may run on its host.
 
-The settings screens are open to everyone who can reach a node, so a plugin that
-runs programs only accepts executables inside the directories listed in the
-host's ``METIS_PROCESS_ALLOWED_DIRS`` environment variable (``:``-separated).
+A plugin that runs programs only accepts executables inside the allowed
+directories: those saved in the node settings (``/setup``, "プログラムを実行できる
+ディレクトリ"), plus any listed in the ``METIS_PROCESS_ALLOWED_DIRS`` environment
+variable (``:``-separated). With neither, nothing can run.
 """
 import os
 import shlex
 from pathlib import Path
 
 
+# Set by the node from its saved configuration.
+configured_dirs = []
+
+
 def allowed_dirs():
     value = os.getenv("METIS_PROCESS_ALLOWED_DIRS", "")
-    return [Path(item).resolve() for item in value.split(os.pathsep) if item.strip()]
+    items = [*configured_dirs, *(item for item in value.split(os.pathsep) if item.strip())]
+    return list(dict.fromkeys(Path(item).resolve() for item in items))
+
+
+def validate_dirs(items):
+    """Check a list of directories for the node settings; returns them cleaned."""
+    if not isinstance(items, list) or len(items) > 20:
+        raise ValueError("ディレクトリは 20 個までの一覧で指定してください")
+    cleaned = []
+    for item in items:
+        if not isinstance(item, str) or "\0" in item or len(item) > 1000:
+            raise ValueError("ディレクトリのパスが無効です")
+        item = item.strip()
+        if not item:
+            continue
+        path = Path(item)
+        if not path.is_absolute():
+            raise ValueError(f"{item}: 絶対パスで指定してください")
+        if path.resolve() == Path("/"):
+            raise ValueError("/ 全体は許可できません")
+        if not path.is_dir():
+            raise ValueError(f"{item}: このホストにディレクトリがありません")
+        cleaned.append(item)
+    return cleaned
 
 
 def parse_command(value, label):
@@ -31,7 +59,7 @@ def check_command(command, label):
     """Raise ValueError unless command[0] is an executable inside an allowed directory."""
     roots = allowed_dirs()
     if not roots:
-        raise ValueError(f"{label}: このホストでは METIS_PROCESS_ALLOWED_DIRS が設定されていないため、プログラムを登録できません")
+        raise ValueError(f"{label}: このノードの設定で「プログラムを実行できるディレクトリ」が空のため、プログラムを登録できません")
     executable = Path(command[0])
     if not executable.is_absolute():
         raise ValueError(f"{label}: 実行ファイルは絶対パスで指定してください")

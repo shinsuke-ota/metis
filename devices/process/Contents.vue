@@ -125,7 +125,7 @@ onUnmounted(() => unsubscribe?.());
     </div>
     <div v-if="editing">
       <p class="note">name（英数字）、command（実行ファイルの絶対パスと引数の配列）、cwd（任意）、label（任意）、env（任意の環境変数）を並べた JSON です。
-        実行できるのは {{ data.allowed_dirs.length ? data.allowed_dirs.join(', ') : '（未設定：このホストの METIS_PROCESS_ALLOWED_DIRS を設定してください）' }} の中のファイルだけです。</p>
+        実行できるのは {{ data.allowed_dirs.length ? data.allowed_dirs.join(', ') : '（未設定：このノードの /setup で「プログラムを実行できるディレクトリ」を設定してください）' }} の中のファイルだけです。</p>
       <textarea v-model="draft" rows="12" spellcheck="false"></textarea>
       <div class="row">
         <button type="button" :disabled="busy" @click="saveEdit">保存</button>

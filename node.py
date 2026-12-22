@@ -23,6 +23,7 @@ import operation_log
 import protocol
 from protocol import ProtocolError
 from devices.base import DeviceStatus
+from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from monitor_history import SQLiteMonitorHistory, sample_identity
@@ -46,7 +47,9 @@ def registrations(config):
 
 
 def public_config(config):
+    environment_dirs = [item for item in os.getenv("METIS_PROCESS_ALLOWED_DIRS", "").split(os.pathsep) if item.strip()]
     return {**config, "available_plugins": list(PLUGINS), "available_management_plugins": MANAGEMENT_PLUGINS,
+            "environment_program_dirs": environment_dirs,
             "management_publication_defaults": {
                 name: getattr(PLUGINS[name], "publish_by_default", True) for name in MANAGEMENT_PLUGINS}}
 
@@ -67,7 +70,9 @@ def load_config():
     config.update(device_instances=json.loads(values.get("device_instances", "[]")),
                   management_plugins=json.loads(values.get("management_plugins", "{}")),
                   management_publication=json.loads(values.get("management_publication", "{}")),
-                  tab_visibility=json.loads(values.get("tab_visibility", "{}")))
+                  tab_visibility=json.loads(values.get("tab_visibility", "{}")),
+                  allowed_program_dirs=json.loads(values.get("allowed_program_dirs", "[]")))
+    programs.configured_dirs = config["allowed_program_dirs"]
     return config
 
 
@@ -143,9 +148,15 @@ def validate_config(values, current):
     visibility = current["tab_visibility"] if values.tab_visibility is None else values.tab_visibility
     if any(not re.fullmatch(r"[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{1,100}", key) for key in visibility):
         raise HTTPException(422, "タブ表示設定にはノード ID:インスタンス ID を指定してください")
+    allowed = current["allowed_program_dirs"] if values.allowed_program_dirs is None else values.allowed_program_dirs
+    try:
+        allowed = programs.validate_dirs(allowed)
+    except ValueError as error:
+        raise HTTPException(422, f"プログラムを実行できるディレクトリ: {error}") from None
     return {"node_id": node_id, "parent_ws": parent_ws, "device_plugin": values.device_plugin,
             "device_instances": instances, "management_plugins": managers,
-            "management_publication": publication, "tab_visibility": visibility, **history}
+            "management_publication": publication, "tab_visibility": visibility,
+            "allowed_program_dirs": allowed, **history}
 
 
 def parse_request_timeout(value):
@@ -188,6 +199,8 @@ class Configuration(BaseModel):
     monitor_mode: str | None = None
     monitor_interval: str | None = None
     request_timeout: str | None = None
+    # Directories whose programs plugins such as process and nestdaq may run on this host.
+    allowed_program_dirs: list[str] | None = None
 
 
 class Node:
@@ -867,6 +880,7 @@ async def put_config(values: Configuration):
     connection_changed = any(changed[key] != node.config[key] for key in ("node_id", "parent_ws"))
     timing_changed = any(changed[key] != node.config[key] for key in ("monitor_mode", "monitor_interval", "monitor_db"))
     def apply_monitor_config():
+        programs.configured_dirs = changed["allowed_program_dirs"]
         node.request_timeout = float(changed["request_timeout"])
         node.monitor_history = history
         node.sample_mode = changed["monitor_mode"]
