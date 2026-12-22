@@ -39,7 +39,17 @@
 - スクリプトは NestDAQ プラグインを担当するノードのホストで実行します。実行ファイルは絶対パスで、そのノードの設定（`/setup` の「プログラムを実行できるディレクトリ」、または環境変数 `METIS_PROCESS_ALLOWED_DIRS`）に挙げたディレクトリの中にあるものに限ります（設定時と実行時の両方で確かめます）。引数は続けて書けますが、シェルは通しません。パイプなどが必要ならスクリプトの中に書いてください。
 - 環境変数 `METIS_HOOK`、`METIS_RUN_NUMBER`、`METIS_SERVICES`、`NESTDAQ_REGISTRY_URL`、`NESTDAQ_METRICS_URL` を渡します。出力と終了コードは操作ログに残ります。
 - pre-start が失敗（0 以外で終了、制限時間超過）すると、状態遷移コマンドを送らずに開始を中止します。post-start、pre-stop、post-stop の失敗は報告して続けます（停止を止めないため）。
-- 以前の版がスクリプトの前後で行っていたスケーラーの suspend/resume と、一定時間ごとにランを切り替える auto run change はまだ移植していません。
+- 一定時間ごとにランを切り替える auto run change はまだ移植していません。
+
+## 開始・停止時のスケーラー記録（scrdump.sh の置き換え）
+
+`configure` の `snapshot_devices`（例 `["Akeno:amaneq"]`）に挙げたデバイスへ、各段階（`snapshot_stages`、既定は 4 段階すべて）で `read_scalers` 操作を送り、その場で読み直したスケーラー値を記録します。段階ごとの順序は「記録 → スクリプト」です。
+
+- 形式は旧 metis_fastapi の `/scaler/read/data` と同じ `{"header": {"status", "message"}, "payload": {"<IP>-<番号>": {"data", "hbfn", "ts", "diff", "diffHbfn", "diffTs"}}}` です。AMANEQ プラグインの `read_scalers` がこの形で返します（HRTDC の up が `-0`、low が `-1`）。
+- 記録はノードの SQLite（`run_snapshots` 表）に残り、`list_snapshots {limit?, run_number?}` で取り出せます。`snapshot_dir` を指定すると `scaler.txt.run001016.post_stop.20261031_011236` のような名前のファイルにも書きます（時刻はノードの現地時刻）。
+- スケーラーを読むのは AMANEQ プラグインだけなので、旧版のような suspend/resume は要りません。
+- 読めないデバイスがあっても開始・停止は止めず、読めた分を `status: -1` で記録し、ジョブの結果に警告を出します。
+- `take_snapshot {stage?}` で今すぐ記録することもできます。
 
 送ったコマンドや書き換えたキーは、すべてノードの操作ログ（`GET /api/operation-log`）に `action` として残ります。
 

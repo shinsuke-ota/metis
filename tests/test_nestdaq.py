@@ -217,8 +217,13 @@ def test_pre_and_post_scripts(daq, fake, hooks, redis_url):
     assert stored == f"{hooks['script']} 'pre_start arg'"
     assert operate(daq, "set_run_comment", comment="beam test")[0] == 200
 
+    # A snapshot device that cannot be reached is reported but does not stop the run.
+    assert operate(daq, "configure", snapshot_devices=["X:missing"], snapshot_stages=["pre_start"])[0] == 200
     assert operate(daq, "start_run", run_number=7)[0] == 200
     wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded")
+    assert "pre_start のスケーラー記録: X:missing" in monitor(daq)["job"]["message"]
+    recorded = operate(daq, "list_snapshots", run_number=7)[1]["snapshots"]
+    assert [entry["stage"] for entry in recorded] == ["pre_start"] and recorded[0]["status"] == -1
     assert operate(daq, "stop_run")[0] == 200
     wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded" and monitor(daq)["job"]["operation"] == "stop_run")
     assert hooks["record"].read_text().splitlines() == [

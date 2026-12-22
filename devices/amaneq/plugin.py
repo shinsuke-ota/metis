@@ -1,7 +1,7 @@
 """AMANEQ slow control and free-running scaler monitoring."""
 import asyncio
 from ipaddress import IPv4Address
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
 from devices.base import BaseDevice, DeviceStatus
@@ -21,6 +21,7 @@ class AmaneqDevice(BaseDevice):
         self.channels = []
         self.mask = None
         self.previous = {}
+        self.read_times = {}
         self.error = ""
         self.job = None
         self.poll_task = None
@@ -66,30 +67,60 @@ class AmaneqDevice(BaseDevice):
                 return
             self.last_poll = monotonic()
             try:
-                firmware, version = await driver.get_version(self.host)
-                if (firmware, version) != (self.firmware, self.version):
-                    self.previous.clear()
-                    self.mask = None
-                self.firmware, self.version = firmware, version
-                channels = []
-                samples = {}
-                frames = {}
-                for slot in self.slots():
-                    sample = await driver.read_scaler(self.host, slot)
-                    previous = self.previous.get(slot)
-                    rates = driver.channel_rates(previous, sample)
-                    frames[slot] = {"frame": sample[0], "delta": driver.frame_delta(previous, sample)}
-                    first = 32 if slot == "low" else 0
-                    channels.extend({"channel": i, "slot": slot, "count": count, "rate": rate}
-                                    for i, (count, rate) in enumerate(zip(sample[2], rates), first))
-                    samples[slot] = sample
-                self.previous, self.channels, self.scaler_frames = samples, channels, frames
-                self.error = ""
-            except ConnectionError as exc:
+                await self.read_now()
+            except ConnectionError:
+                pass
+
+    async def read_now(self):
+        """Latch and read every scaler slot now; call with self.lock held.
+
+        Returns {slot: (previous sample or None, sample, previous read time, read time)}.
+        """
+        try:
+            firmware, version = await driver.get_version(self.host)
+            if (firmware, version) != (self.firmware, self.version):
                 self.previous.clear()
-                self.channels = []
-                self.scaler_frames = {}
-                self.error = str(exc)
+                self.mask = None
+            self.firmware, self.version = firmware, version
+            channels = []
+            samples = {}
+            frames = {}
+            readings = {}
+            for slot in self.slots():
+                sample = await driver.read_scaler(self.host, slot)
+                read_at = time()
+                previous = self.previous.get(slot)
+                rates = driver.channel_rates(previous, sample)
+                frames[slot] = {"frame": sample[0], "delta": driver.frame_delta(previous, sample)}
+                first = 32 if slot == "low" else 0
+                channels.extend({"channel": i, "slot": slot, "count": count, "rate": rate}
+                                for i, (count, rate) in enumerate(zip(sample[2], rates), first))
+                samples[slot] = sample
+                readings[slot] = (previous, sample, self.read_times.get(slot), read_at)
+                self.read_times[slot] = read_at
+            self.previous, self.channels, self.scaler_frames = samples, channels, frames
+            self.error = ""
+            return readings
+        except ConnectionError as exc:
+            self.previous.clear()
+            self.channels = []
+            self.scaler_frames = {}
+            self.error = str(exc)
+            raise
+
+    def legacy_scaler_payload(self, readings):
+        """The layout of metis_fastapi's /scaler/read/data, keyed "<host>-<index>"."""
+        payload = {}
+        for slot, (previous, sample, previous_at, read_at) in readings.items():
+            frame, _, counts = sample
+            entry = {"data": list(counts), "hbfn": frame, "ts": read_at,
+                     "diff": [0] * len(counts), "diffHbfn": 0, "diffTs": 0}
+            if previous is not None and previous_at is not None:
+                entry["diff"] = [(count - old) % driver.COUNTER_MODULUS for old, count in zip(previous[2], counts)]
+                entry["diffHbfn"] = (frame - previous[0]) % driver.FRAME_MODULUS
+                entry["diffTs"] = read_at - previous_at
+            payload[f"{self.host}-{1 if slot == 'low' else 0}"] = entry
+        return payload
 
     async def initialize(self):
         async with self.lock:
@@ -132,6 +163,7 @@ class AmaneqDevice(BaseDevice):
                 self.last_poll = None
                 self.scaler_frames = {}
                 self.previous.clear()
+                self.read_times.clear()
                 self.channels, self.firmware, self.version, self.mask = [], None, None, None
                 self.error, self.job = "", None
                 return self.settings()
@@ -142,6 +174,16 @@ class AmaneqDevice(BaseDevice):
                     raise ValueError("更新周期は 1〜60 秒で指定してください")
                 self.scaler_interval = seconds
                 return self.settings()
+
+            if name == "read_scalers" and not parameters:
+                if not self.host:
+                    raise ValueError("先に接続先を設定してください")
+                readings = await self.read_now()
+                if not readings:
+                    raise ValueError("スケーラーを読める TDC ではありません")
+                self.last_poll = monotonic()
+                return {"header": {"status": 0, "message": f"success for {self.host}"},
+                        "payload": self.legacy_scaler_payload(readings)}
 
             if name == "read_sync" and not parameters:
                 if not self.slots():

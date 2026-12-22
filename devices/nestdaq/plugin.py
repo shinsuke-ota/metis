@@ -10,7 +10,9 @@ reported as failed and never retried automatically.
 import asyncio
 import logging
 import os
+import re
 import shlex
+import sqlite3
 import time
 import uuid
 from collections import deque
@@ -24,7 +26,7 @@ import operation_log
 from devices.base import BaseDevice, DeviceStatus
 from devices.programs import allowed_dirs, check_command, parse_command
 from monitor_history import join_source_key
-from . import model
+from . import model, snapshots
 
 LOG = logging.getLogger("metis.nestdaq")
 POLL_TIMEOUT = 3.0
@@ -60,6 +62,11 @@ class NestDAQDevice(BaseDevice):
         self.auto_increment = True
         self.hook_timeout = 60.0
         self.stop_to_idle = True
+        self.snapshot_devices = []  # METIS device IDs offering read_scalers, e.g. "Akeno:amaneq"
+        self.snapshot_dir = ""
+        self.snapshot_stages = list(HOOKS)
+        self.device_request = None
+        self.recent_snapshots = []
         self.registry = None
         self.metrics_client = None
         self.instances = {}
@@ -85,7 +92,8 @@ class NestDAQDevice(BaseDevice):
         return {"registry_url": self.registry_url, "metrics_url": self.metrics_url,
                 "separator": self.separator, "step_timeout": self.step_timeout,
                 "auto_increment": self.auto_increment, "hook_timeout": self.hook_timeout,
-                "stop_to_idle": self.stop_to_idle}
+                "stop_to_idle": self.stop_to_idle, "snapshot_devices": self.snapshot_devices,
+                "snapshot_dir": self.snapshot_dir, "snapshot_stages": self.snapshot_stages}
 
     def restore_settings(self, settings):
         self.registry_url = settings.get("registry_url", self.registry_url)
@@ -95,6 +103,16 @@ class NestDAQDevice(BaseDevice):
         self.auto_increment = bool(settings.get("auto_increment", self.auto_increment))
         self.hook_timeout = float(settings.get("hook_timeout", self.hook_timeout))
         self.stop_to_idle = bool(settings.get("stop_to_idle", self.stop_to_idle))
+        self.snapshot_devices = list(settings.get("snapshot_devices", self.snapshot_devices))
+        self.snapshot_dir = settings.get("snapshot_dir", self.snapshot_dir)
+        self.snapshot_stages = list(settings.get("snapshot_stages", self.snapshot_stages))
+        try:
+            self.recent_snapshots = snapshots.query(10, with_content=False)
+        except (sqlite3.Error, OSError, ValueError):
+            self.recent_snapshots = []
+
+    def bind_device_request(self, request):
+        self.device_request = request
 
     def observe(self, catalog, own_id):
         self.device_id = own_id
@@ -216,12 +234,28 @@ class NestDAQDevice(BaseDevice):
         stop_to_idle = parameters.get("stop_to_idle", self.stop_to_idle)
         if not isinstance(stop_to_idle, bool):
             raise ValueError("stop_to_idle は true/false です")
+        snapshot_devices = parameters.get("snapshot_devices", self.snapshot_devices)
+        if (not isinstance(snapshot_devices, list) or len(snapshot_devices) > 20
+                or not all(isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{1,100}", item)
+                           for item in snapshot_devices)):
+            raise ValueError("snapshot_devices は \"ノード ID:インスタンス ID\" の一覧です")
+        snapshot_dir = parameters.get("snapshot_dir", self.snapshot_dir)
+        if not isinstance(snapshot_dir, str) or "\0" in snapshot_dir:
+            raise ValueError("snapshot_dir は文字列です")
+        snapshot_dir = snapshot_dir.strip()
+        if snapshot_dir and not (os.path.isabs(snapshot_dir) and os.path.isdir(snapshot_dir)):
+            raise ValueError(f"記録ファイルの保存先 {snapshot_dir} は、このノードのホストにある絶対パスのディレクトリで指定してください")
+        snapshot_stages = parameters.get("snapshot_stages", self.snapshot_stages)
+        if not isinstance(snapshot_stages, list) or not set(snapshot_stages) <= set(HOOKS):
+            raise ValueError("snapshot_stages は " + ", ".join(HOOKS) + " の一覧です")
         if self.job_running():
             raise ValueError("実行中のジョブがあるため接続先を変更できません")
         await self.drop_clients()
         self.registry_url, self.metrics_url = registry_url.strip(), metrics_url.strip()
         self.separator, self.step_timeout, self.auto_increment = separator, float(step_timeout), auto_increment
         self.hook_timeout, self.stop_to_idle = float(hook_timeout), stop_to_idle
+        self.snapshot_devices = list(dict.fromkeys(snapshot_devices))
+        self.snapshot_dir, self.snapshot_stages = snapshot_dir, [stage for stage in HOOKS if stage in snapshot_stages]
         self.online, self.instances, self.metrics = False, {}, {}
         self.ticks = 0
         return self.settings()
@@ -453,6 +487,59 @@ class NestDAQDevice(BaseDevice):
         items = [f"{name}={state}" for name, state in sorted(behind.items())]
         return ", ".join(items[:10]) + (f" ほか {len(items) - 10} 件" if len(items) > 10 else "")
 
+    async def take_snapshot(self, stage, run_number, *, manual=False):
+        """Read the configured scaler devices and store the result; returns an error text or ''."""
+        if not self.snapshot_devices or (not manual and stage not in self.snapshot_stages):
+            return ""
+        if self.job_running():
+            self.job["step"] = f"{stage} のスケーラー記録"
+        payload, errors = {}, []
+        for device_id in self.snapshot_devices:
+            try:
+                if self.device_request is None:
+                    raise ConnectionError("ノードの操作経路がありません")
+                result = await self.device_request(device_id, "read_scalers", {}, 10)
+                if not isinstance(result, dict) or not isinstance(result.get("payload"), dict):
+                    raise ValueError("read_scalers の応答形式が不正です")
+                payload.update(result["payload"])
+            except Exception as exc:  # one unreachable board must not lose the others
+                errors.append(f"{device_id}: {exc or type(exc).__name__}")
+        content = {"header": {"status": -1 if errors else 0,
+                              "message": "; ".join(errors) if errors else
+                              "success for " + ", ".join(self.snapshot_devices)},
+                   "payload": payload}
+        try:
+            entry, file_error = await asyncio.to_thread(snapshots.save, run_number, stage, content, self.snapshot_dir)
+        except sqlite3.Error as exc:
+            entry, file_error = None, f"記録を保存できません: {exc}"
+        if file_error:
+            errors.append(file_error)
+        if entry:
+            self.recent_snapshots = [entry, *self.recent_snapshots][:10]
+        error = "; ".join(errors)
+        await self.note("snapshot", f"{stage} run {run_number}: {len(payload)} 系統"
+                        + (f" → {entry['file']}" if entry and entry["file"] else "") + (f"（{error}）" if error else ""),
+                        outcome="failed" if error else "ok", parameters={"stage": stage})
+        return f"{stage} のスケーラー記録: {error}" if error else ""
+
+    async def op_take_snapshot(self, parameters):
+        stage = parameters.get("stage", "manual")
+        if stage not in (*HOOKS, "manual"):
+            raise ValueError("stage は " + ", ".join(HOOKS) + "、manual のいずれかです")
+        if not self.snapshot_devices:
+            raise ValueError("記録するデバイスが設定されていません")
+        error = await self.take_snapshot(stage, self.run_info["run_number"], manual=True)
+        return {"stage": stage, "error": error, "snapshot": self.recent_snapshots[0] if self.recent_snapshots else None}
+
+    async def op_list_snapshots(self, parameters):
+        limit = parameters.get("limit", 20)
+        number = parameters.get("run_number")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("limit は 1〜500 です")
+        if number is not None and type(number) is not int:
+            raise ValueError("run_number は整数です")
+        return {"snapshots": await asyncio.to_thread(snapshots.query, limit, number)}
+
     async def run_hook(self, name, run_number, services):
         """Run a configured pre/post program; returns an error text or ''. Never retried."""
         line = ((await self.client().get(model.HOOK_KEYS[name])) or "").strip()
@@ -491,9 +578,10 @@ class NestDAQDevice(BaseDevice):
         if number is not None:
             await client.set("run_info:run_number", number)
             await self.note("set", f"run_info:run_number = {number}")
+        current_number = number if number is not None else await client.get("run_info:run_number")
+        warnings = [error for error in [await self.take_snapshot("pre_start", current_number)] if error]
         # As in the earlier controller, a failing pre-start script stops the sequence before CONNECT.
-        error = await self.run_hook("pre_start", number if number is not None else
-                                    await client.get("run_info:run_number"), services)
+        error = await self.run_hook("pre_start", current_number, services)
         if error:
             raise JobFailed(f"{error}。状態遷移コマンドは送っていません",
                             code=f"script_error:{model.HOOK_KEYS['pre_start']}")
@@ -517,14 +605,16 @@ class NestDAQDevice(BaseDevice):
         await self.wait_for(services, ("RUNNING",), "RUNNING")
         self.run_info = await model.read_run_info(client)
         message = f"ラン {run_number} を開始しました"
-        error = await self.run_hook("post_start", run_number, services)
-        return message + (f"（ただし {error}）" if error else "")
+        warnings += [error for error in [await self.take_snapshot("post_start", run_number),
+                                         await self.run_hook("post_start", run_number, services)] if error]
+        return message + "".join(f"（ただし {warning}）" for warning in warnings)
 
     async def run_stop(self, services, increment):
         client = self.client()
         latest = await client.get("run_info:latest_run_number")
         # A failing pre-stop must not keep the run going: it is reported, and STOP is sent anyway.
-        warnings = [error for error in [await self.run_hook("pre_stop", latest, services)] if error]
+        warnings = [error for error in [await self.take_snapshot("pre_stop", latest),
+                                        await self.run_hook("pre_stop", latest, services)] if error]
         self.job["step"] = "STOP"
         await self.publish("STOP", services)
         await self.wait_for(services, [state for state in model.STATES if state != "RUNNING"], "停止")
@@ -536,7 +626,8 @@ class NestDAQDevice(BaseDevice):
             self.job["step"] = "RESET DEVICE"
             await self.publish("RESET DEVICE", services)
             await self.wait_for(services, ("IDLE",), "IDLE")
-        warnings += [error for error in [await self.run_hook("post_stop", latest, services)] if error]
+        warnings += [error for error in [await self.take_snapshot("post_stop", latest),
+                                         await self.run_hook("post_stop", latest, services)] if error]
         message = f"ラン {latest} を停止しました"
         if increment:
             number = await client.incr("run_info:run_number")
@@ -564,6 +655,8 @@ class NestDAQDevice(BaseDevice):
             "hooks": self.run_info["hooks"], "hook_timeout": self.hook_timeout, "stop_to_idle": self.stop_to_idle,
             "run_comment": self.run_info["run_comment"], "daq_error_status": self.run_info["daq_error_status"],
             "run_start_unix_time": self.run_info["run_start_unix_time"],
+            "snapshot_devices": self.snapshot_devices, "snapshot_dir": self.snapshot_dir,
+            "snapshot_stages": self.snapshot_stages, "recent_snapshots": self.recent_snapshots,
             "allowed_dirs": [str(path) for path in allowed_dirs()],
             "summary": model.summarise(self.instances) if self.online else None,
             "run_number": self.run_info["run_number"], "latest_run_number": self.run_info["latest_run_number"],

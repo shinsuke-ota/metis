@@ -1,323 +1,347 @@
-import { ref as _, computed as N, onMounted as Se, onUnmounted as Me, openBlock as s, createElementBlock as o, createBlock as Oe, resolveDynamicComponent as je, withCtx as Ie, createTextVNode as y, toDisplayString as a, unref as Te, createElementVNode as e, createCommentVNode as E, withDirectives as v, vModelText as x, withModifiers as B, Fragment as f, renderList as h, vModelSelect as S, vModelCheckbox as me, defineComponent as ze, h as Be } from "vue";
-const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#152532;--muted:#566b7b;--accent:#1d5f8c;--run:#1e7a46;--ready:#2a6fb0;--idle:#8a5a12;--error:#b3261e;--none:#7b8792;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem;display:grid;gap:1rem}.nestdaq h2,.nestdaq h3{margin:0}.nestdaq h3{font-size:1.05rem;margin-bottom:.4rem}.nestdaq section{background:#fff;border:1px solid var(--line);border-radius:.5rem;padding:.7rem .85rem}.nestdaq button{padding:.35rem .7rem;border-radius:.35rem;border:1px solid var(--line);background:var(--raised);color:var(--text);cursor:pointer}.nestdaq button:disabled{opacity:.5;cursor:default}.nestdaq button.primary{background:var(--run);border-color:var(--run);color:#fff}.nestdaq button.danger{background:var(--error);border-color:var(--error);color:#fff}.nestdaq input,.nestdaq select{padding:.3rem .4rem;border:1px solid var(--line);border-radius:.3rem;font:inherit}.nestdaq table{border-collapse:collapse;width:100%;font-size:.9rem}.nestdaq th,.nestdaq td{text-align:left;padding:.25rem .45rem;border-bottom:1px solid var(--raised);white-space:nowrap}.nestdaq td.num,.nestdaq th.num{text-align:right;font-variant-numeric:tabular-nums}.nestdaq-header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;justify-content:space-between}.nestdaq-header p{margin:0;color:var(--muted);font-size:.9rem}.nestdaq-badge{display:inline-block;padding:.1rem .5rem;border-radius:1rem;font-size:.85rem;font-weight:600;color:#fff;background:var(--none)}.nestdaq-badge[data-state=RUNNING]{background:var(--run)}.nestdaq-badge[data-state=READY],.nestdaq-badge[data-state="DEVICE READY"]{background:var(--ready)}.nestdaq-badge[data-state=IDLE],.nestdaq-badge[data-state=MIXED]{background:var(--idle)}.nestdaq-badge[data-state=ERROR]{background:var(--error)}.nestdaq-run{display:grid;grid-template-columns:auto 1fr;gap:1rem 2rem;align-items:start}.nestdaq-run .numbers{display:grid;gap:.3rem}.nestdaq-run .big{font-size:2rem;font-weight:700;font-variant-numeric:tabular-nums}.nestdaq-run .controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.nestdaq-run .controls button{font-size:1.05rem;padding:.5rem 1.2rem}.nestdaq-job{margin:.5rem 0 0;padding:.4rem .6rem;border-radius:.35rem;background:var(--raised)}.nestdaq-job[data-status=failed]{background:#fbe3e1;color:var(--error)}.nestdaq-job[data-status=succeeded]{background:#e1f3e8}.nestdaq-message{margin:0;color:var(--accent)}.nestdaq-error{margin:0;color:var(--error)}.nestdaq-row{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:.35rem 0}.nestdaq-graph{width:100%;overflow-x:auto}.nestdaq-graph svg{display:block}.nestdaq-graph .node rect{fill:#fff;stroke:var(--line);stroke-width:1.5}.nestdaq-graph .node[data-state=RUNNING] rect{stroke:var(--run);fill:#e8f5ed}.nestdaq-graph .node[data-state=READY] rect,.nestdaq-graph .node[data-state="DEVICE READY"] rect{stroke:var(--ready);fill:#e7f0fa}.nestdaq-graph .node[data-state=ERROR] rect{stroke:var(--error);fill:#fbe3e1}.nestdaq-graph .node[data-state=MIXED] rect,.nestdaq-graph .node[data-state=IDLE] rect{stroke:var(--idle);fill:#fbf1e1}.nestdaq-graph .node[data-selected=true] rect{stroke-width:3}.nestdaq-graph .node text{font-size:13px;fill:var(--text)}.nestdaq-graph .node text.sub{font-size:11px;fill:var(--muted)}.nestdaq-graph .edge path{fill:none;stroke:var(--muted);stroke-width:1.5}.nestdaq-graph .edge text{font-size:11px;fill:var(--muted)}.nestdaq details summary{cursor:pointer;font-weight:600}.nestdaq dialog{border:1px solid var(--line);border-radius:.6rem;padding:1rem;max-width:32rem}.nestdaq dialog label{display:grid;gap:.2rem;margin:.4rem 0}.nestdaq .events{max-height:14rem;overflow:auto;font-size:.85rem}.nestdaq .events td{white-space:normal}.nestdaq .events tr[data-outcome=failed] td,.nestdaq .events tr[data-outcome=cancelled] td{color:var(--error)}@media(max-width:700px){.nestdaq-run{grid-template-columns:1fr}}.nestdaq{box-sizing:border-box;max-width:100%;min-width:0}.nestdaq section{min-width:0;overflow-x:auto}.nestdaq-job strong{font-size:1rem}', Le = { class: "nestdaq" }, Ye = { class: "nestdaq-header" }, Ge = ["data-state"], He = {
+import { ref as g, computed as R, onMounted as Me, onUnmounted as Te, openBlock as o, createElementBlock as u, createBlock as Be, resolveDynamicComponent as Ae, withCtx as Le, createTextVNode as y, toDisplayString as s, unref as Ye, createElementVNode as e, createCommentVNode as q, withDirectives as v, vModelText as x, withModifiers as M, Fragment as c, renderList as b, vModelSelect as j, vModelCheckbox as re, defineComponent as Ge, h as He } from "vue";
+const Ke = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#152532;--muted:#566b7b;--accent:#1d5f8c;--run:#1e7a46;--ready:#2a6fb0;--idle:#8a5a12;--error:#b3261e;--none:#7b8792;color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem;display:grid;gap:1rem}.nestdaq h2,.nestdaq h3{margin:0}.nestdaq h3{font-size:1.05rem;margin-bottom:.4rem}.nestdaq section{background:#fff;border:1px solid var(--line);border-radius:.5rem;padding:.7rem .85rem}.nestdaq button{padding:.35rem .7rem;border-radius:.35rem;border:1px solid var(--line);background:var(--raised);color:var(--text);cursor:pointer}.nestdaq button:disabled{opacity:.5;cursor:default}.nestdaq button.primary{background:var(--run);border-color:var(--run);color:#fff}.nestdaq button.danger{background:var(--error);border-color:var(--error);color:#fff}.nestdaq input,.nestdaq select{padding:.3rem .4rem;border:1px solid var(--line);border-radius:.3rem;font:inherit}.nestdaq table{border-collapse:collapse;width:100%;font-size:.9rem}.nestdaq th,.nestdaq td{text-align:left;padding:.25rem .45rem;border-bottom:1px solid var(--raised);white-space:nowrap}.nestdaq td.num,.nestdaq th.num{text-align:right;font-variant-numeric:tabular-nums}.nestdaq-header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;justify-content:space-between}.nestdaq-header p{margin:0;color:var(--muted);font-size:.9rem}.nestdaq-badge{display:inline-block;padding:.1rem .5rem;border-radius:1rem;font-size:.85rem;font-weight:600;color:#fff;background:var(--none)}.nestdaq-badge[data-state=RUNNING]{background:var(--run)}.nestdaq-badge[data-state=READY],.nestdaq-badge[data-state="DEVICE READY"]{background:var(--ready)}.nestdaq-badge[data-state=IDLE],.nestdaq-badge[data-state=MIXED]{background:var(--idle)}.nestdaq-badge[data-state=ERROR]{background:var(--error)}.nestdaq-run{display:grid;grid-template-columns:auto 1fr;gap:1rem 2rem;align-items:start}.nestdaq-run .numbers{display:grid;gap:.3rem}.nestdaq-run .big{font-size:2rem;font-weight:700;font-variant-numeric:tabular-nums}.nestdaq-run .controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}.nestdaq-run .controls button{font-size:1.05rem;padding:.5rem 1.2rem}.nestdaq-job{margin:.5rem 0 0;padding:.4rem .6rem;border-radius:.35rem;background:var(--raised)}.nestdaq-job[data-status=failed]{background:#fbe3e1;color:var(--error)}.nestdaq-job[data-status=succeeded]{background:#e1f3e8}.nestdaq-message{margin:0;color:var(--accent)}.nestdaq-error{margin:0;color:var(--error)}.nestdaq-row{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:.35rem 0}.nestdaq-graph{width:100%;overflow-x:auto}.nestdaq-graph svg{display:block}.nestdaq-graph .node rect{fill:#fff;stroke:var(--line);stroke-width:1.5}.nestdaq-graph .node[data-state=RUNNING] rect{stroke:var(--run);fill:#e8f5ed}.nestdaq-graph .node[data-state=READY] rect,.nestdaq-graph .node[data-state="DEVICE READY"] rect{stroke:var(--ready);fill:#e7f0fa}.nestdaq-graph .node[data-state=ERROR] rect{stroke:var(--error);fill:#fbe3e1}.nestdaq-graph .node[data-state=MIXED] rect,.nestdaq-graph .node[data-state=IDLE] rect{stroke:var(--idle);fill:#fbf1e1}.nestdaq-graph .node[data-selected=true] rect{stroke-width:3}.nestdaq-graph .node text{font-size:13px;fill:var(--text)}.nestdaq-graph .node text.sub{font-size:11px;fill:var(--muted)}.nestdaq-graph .edge path{fill:none;stroke:var(--muted);stroke-width:1.5}.nestdaq-graph .edge text{font-size:11px;fill:var(--muted)}.nestdaq details summary{cursor:pointer;font-weight:600}.nestdaq dialog{border:1px solid var(--line);border-radius:.6rem;padding:1rem;max-width:32rem}.nestdaq dialog label{display:grid;gap:.2rem;margin:.4rem 0}.nestdaq .events{max-height:14rem;overflow:auto;font-size:.85rem}.nestdaq .events td{white-space:normal}.nestdaq .events tr[data-outcome=failed] td,.nestdaq .events tr[data-outcome=cancelled] td{color:var(--error)}@media(max-width:700px){.nestdaq-run{grid-template-columns:1fr}}.nestdaq{box-sizing:border-box;max-width:100%;min-width:0}.nestdaq section{min-width:0;overflow-x:auto}.nestdaq-job strong{font-size:1rem}', Xe = { class: "nestdaq" }, Qe = { class: "nestdaq-header" }, We = ["data-state"], Fe = {
   key: 0,
   class: "nestdaq-error"
-}, Xe = {
+}, Pe = {
   key: 1,
   class: "nestdaq-error"
-}, Ke = {
+}, Je = {
   key: 2,
   class: "nestdaq-message",
   role: "status"
-}, Qe = {
+}, Ze = {
   key: 3,
   class: "nestdaq-error",
   role: "alert"
-}, We = {
+}, et = {
   class: "nestdaq-run",
   "aria-label": "ラン制御"
-}, Fe = { class: "numbers" }, Pe = { class: "big" }, Je = { class: "controls" }, Ze = ["disabled"], et = ["disabled"], tt = ["disabled"], nt = ["disabled"], lt = ["disabled"], at = {
+}, tt = { class: "numbers" }, nt = { class: "big" }, lt = { class: "controls" }, st = ["disabled"], at = ["disabled"], ot = ["disabled"], rt = ["disabled"], ut = ["disabled"], dt = {
   key: 0,
   class: "nestdaq-error"
-}, st = { class: "nestdaq-row" }, ot = ["data-status"], rt = { key: 0 }, ut = { key: 1 }, dt = ["disabled"], it = { "aria-label": "プロセス" }, vt = { class: "num" }, mt = ["data-state"], pt = ["onClick"], ct = { key: 0 }, bt = {
+}, it = { class: "nestdaq-row" }, vt = ["data-status"], mt = { key: 0 }, pt = { key: 1 }, ct = ["disabled"], bt = { "aria-label": "プロセス" }, ft = { class: "num" }, ht = ["data-state"], _t = ["onClick"], gt = { key: 0 }, yt = {
   key: 0,
   style: { "margin-top": ".6rem" }
-}, ft = ["data-state"], ht = { class: "num" }, _t = { class: "num" }, gt = { class: "num" }, yt = { class: "num" }, kt = { class: "num" }, qt = { class: "num" }, xt = { "aria-label": "トポロジー" }, $t = { class: "nestdaq-graph" }, wt = ["width", "height"], Et = ["d"], Ct = ["x", "y"], Nt = ["data-state", "data-selected", "onClick"], Rt = ["x", "y", "width", "height"], Ut = ["x", "y"], Dt = ["x", "y"], Vt = ["disabled", "onClick"], St = ["disabled", "onClick"], Mt = ["disabled"], Ot = { style: { "margin-top": ".6rem" } }, jt = ["disabled", "onClick"], It = ["disabled"], Tt = { "aria-label": "開始・停止の前後に実行するスクリプト" }, zt = { style: { "white-space": "normal" } }, Bt = ["value", "onInput"], At = { style: { "white-space": "normal" } }, Lt = ["disabled", "onClick"], Yt = ["disabled", "onClick"], Gt = ["disabled", "onClick"], Ht = { "aria-label": "個別コマンド" }, Xt = ["disabled"], Kt = { "aria-label": "操作の記録" }, Qt = { class: "events" }, Wt = ["data-outcome"], Ft = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, Pt = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, Jt = { class: "nestdaq-row" }, Zt = ["disabled"], en = {
+}, kt = ["data-state"], qt = { class: "num" }, xt = { class: "num" }, wt = { class: "num" }, $t = { class: "num" }, Ct = { class: "num" }, Et = { class: "num" }, Nt = { "aria-label": "トポロジー" }, Rt = { class: "nestdaq-graph" }, Ut = ["width", "height"], St = ["d"], Vt = ["x", "y"], Dt = ["data-state", "data-selected", "onClick"], jt = ["x", "y", "width", "height"], zt = ["x", "y"], Ot = ["x", "y"], It = ["disabled", "onClick"], Mt = ["disabled", "onClick"], Tt = ["disabled"], Bt = { style: { "margin-top": ".6rem" } }, At = ["disabled", "onClick"], Lt = ["disabled"], Yt = { "aria-label": "開始・停止の前後に実行するスクリプト" }, Gt = { style: { "white-space": "normal" } }, Ht = ["value", "onInput"], Kt = { style: { "white-space": "normal" } }, Xt = ["disabled", "onClick"], Qt = ["disabled", "onClick"], Wt = ["disabled", "onClick"], Ft = { "aria-label": "開始・停止時のスケーラー記録" }, Pt = { class: "nestdaq-row" }, Jt = ["disabled"], Zt = ["disabled"], en = ["value"], tn = { class: "nestdaq-row" }, nn = ["disabled"], ln = { key: 1 }, sn = { style: { "white-space": "normal" } }, an = { style: { "white-space": "normal" } }, on = ["disabled", "onClick"], rn = {
+  key: 2,
+  style: { "max-height": "16rem", overflow: "auto", "font-size": ".8rem" }
+}, un = { "aria-label": "個別コマンド" }, dn = ["disabled"], vn = { "aria-label": "操作の記録" }, mn = { class: "events" }, pn = ["data-outcome"], cn = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, bn = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, fn = { class: "nestdaq-row" }, hn = ["disabled"], _n = {
   __name: "Contents",
   props: { client: { type: Object, required: !0 } },
-  setup(J) {
-    const se = J, u = _({}), Z = _(!1), m = _(!1), A = _(""), I = _(""), R = _(""), M = _(""), L = _("CONNECT"), T = _("all"), Y = _(null), p = _({}), c = _(re()), q = _({ from_service: "", from_channel: "", to_service: "", to_channel: "" }), G = _(""), H = _({}), X = { pre_start: "開始前 (pre-start)", post_start: "開始後 (post-start)", pre_stop: "停止前 (pre-stop)", post_stop: "停止後 (post-stop)" }, pe = { start_run: "ラン開始", stop_run: "ラン停止", run_hook: "スクリプト実行" };
-    let oe;
-    function re() {
+  setup(te) {
+    const ue = te, a = g({}), Y = g(!1), m = g(!1), G = g(""), T = g(""), U = g(""), z = g(""), H = g("CONNECT"), B = g("all"), K = g(null), p = g({}), f = g(ie()), $ = g({ from_service: "", from_channel: "", to_service: "", to_channel: "" }), X = g(""), Q = g({}), A = { pre_start: "開始前 (pre-start)", post_start: "開始後 (post-start)", pre_stop: "停止前 (pre-stop)", post_stop: "停止後 (post-stop)" }, C = g(null), ne = g(""), be = { start_run: "ラン開始", stop_run: "ラン停止", run_hook: "スクリプト実行" };
+    let de;
+    function ie() {
       return { service: "", channel: "", type: "push", method: "bind", address: "", transport: "", extra: "" };
     }
-    const k = N(() => Z.value && !!u.value.online), U = N(() => u.value.services ?? []), $ = N(() => u.value.job), z = N(() => $.value?.status === "running"), ue = N(() => U.value.some((l) => (l.counts?.RUNNING ?? 0) > 0)), D = N(() => u.value.topology ?? { endpoints: [], links: [] }), ee = N(() => {
-      const l = new Set(U.value.map((n) => n.service));
-      for (const n of D.value.endpoints) l.add(n.service);
-      for (const n of D.value.links)
+    const k = R(() => Y.value && !!a.value.online), S = R(() => a.value.services ?? []), E = R(() => a.value.job), L = R(() => E.value?.status === "running"), ve = R(() => S.value.some((l) => (l.counts?.RUNNING ?? 0) > 0)), V = R(() => a.value.topology ?? { endpoints: [], links: [] }), le = R(() => {
+      const l = new Set(S.value.map((n) => n.service));
+      for (const n of V.value.endpoints) l.add(n.service);
+      for (const n of V.value.links)
         l.add(n.from_service), l.add(n.to_service);
       return [...l].sort();
-    }), ce = N(() => U.value.reduce((l, n) => l + n.instances.length, 0));
-    function be(l) {
-      const n = U.value.find((r) => r.service === l);
+    }), fe = R(() => S.value.reduce((l, n) => l + n.instances.length, 0));
+    function he(l) {
+      const n = S.value.find((r) => r.service === l);
       if (!n || !n.instances.length) return "NONE";
       const t = Object.keys(n.counts);
       return t.length === 1 ? t[0] : t.includes("ERROR") ? "ERROR" : "MIXED";
     }
-    function de(l, n) {
-      return D.value.endpoints.find((t) => t.service === l && t.channel === n)?.options?.type;
+    function me(l, n) {
+      return V.value.endpoints.find((t) => t.service === l && t.channel === n)?.options?.type;
     }
-    const K = N(() => {
-      const l = ee.value, n = D.value.links.map((d) => ["pull", "sub"].includes(de(d.from_service, d.from_channel)) && ["push", "pub"].includes(de(d.to_service, d.to_channel)) ? { from: d.to_service, to: d.from_service, label: `${d.to_channel} → ${d.from_channel}`, link: d } : { from: d.from_service, to: d.to_service, label: `${d.from_channel} → ${d.to_channel}`, link: d }), t = Object.fromEntries(l.map((d) => [d, 0]));
+    const W = R(() => {
+      const l = le.value, n = V.value.links.map((d) => ["pull", "sub"].includes(me(d.from_service, d.from_channel)) && ["push", "pub"].includes(me(d.to_service, d.to_channel)) ? { from: d.to_service, to: d.from_service, label: `${d.to_channel} → ${d.from_channel}`, link: d } : { from: d.from_service, to: d.to_service, label: `${d.from_channel} → ${d.to_channel}`, link: d }), t = Object.fromEntries(l.map((d) => [d, 0]));
       for (let d = 0; d < l.length; d += 1) {
-        let C = !1;
-        for (const b of n)
-          b.from !== b.to && t[b.to] < t[b.from] + 1 && t[b.from] + 1 < l.length && (t[b.to] = t[b.from] + 1, C = !0);
-        if (!C) break;
+        let N = !1;
+        for (const _ of n)
+          _.from !== _.to && t[_.to] < t[_.from] + 1 && t[_.from] + 1 < l.length && (t[_.to] = t[_.from] + 1, N = !0);
+        if (!N) break;
       }
       const r = {};
       for (const d of l) (r[t[d]] ??= []).push(d);
-      const i = 170, w = 54, O = 110, Q = 26, W = {};
-      let ne = 0;
-      for (const [d, C] of Object.entries(r))
-        C.forEach((b, V) => {
-          W[b] = { x: 10 + d * (i + O), y: 10 + V * (w + Q) };
-        }), ne = Math.max(ne, 10 + C.length * (w + Q));
-      const Ue = 20 + (Math.max(0, ...Object.keys(r).map(Number)) + 1) * (i + O) - O, De = n.map((d, C) => {
-        const b = W[d.from], V = W[d.to];
-        if (!b || !V) return null;
-        const F = b.x + i, le = b.y + w / 2, P = V.x, ae = V.y + w / 2, Ve = P <= F ? `M${b.x + i / 2},${b.y + w} C${b.x + i / 2},${b.y + w + 40} ${V.x + i / 2},${V.y + w + 40} ${V.x + i / 2},${V.y + w}` : `M${F},${le} C${F + O / 2},${le} ${P - O / 2},${ae} ${P},${ae}`;
-        return { key: C, d: Ve, label: d.label, lx: (F + P) / 2, ly: (le + ae) / 2 - 4 };
+      const i = 170, w = 54, O = 110, P = 26, J = {};
+      let se = 0;
+      for (const [d, N] of Object.entries(r))
+        N.forEach((_, D) => {
+          J[_] = { x: 10 + d * (i + O), y: 10 + D * (w + P) };
+        }), se = Math.max(se, 10 + N.length * (w + P));
+      const ze = 20 + (Math.max(0, ...Object.keys(r).map(Number)) + 1) * (i + O) - O, Oe = n.map((d, N) => {
+        const _ = J[d.from], D = J[d.to];
+        if (!_ || !D) return null;
+        const Z = _.x + i, ae = _.y + w / 2, ee = D.x, oe = D.y + w / 2, Ie = ee <= Z ? `M${_.x + i / 2},${_.y + w} C${_.x + i / 2},${_.y + w + 40} ${D.x + i / 2},${D.y + w + 40} ${D.x + i / 2},${D.y + w}` : `M${Z},${ae} C${Z + O / 2},${ae} ${ee - O / 2},${oe} ${ee},${oe}`;
+        return { key: N, d: Ie, label: d.label, lx: (Z + ee) / 2, ly: (ae + oe) / 2 - 4 };
       }).filter(Boolean);
       return {
         nodes: l.map((d) => ({
           name: d,
-          ...W[d],
+          ...J[d],
           W: i,
           H: w,
-          state: be(d),
-          count: U.value.find((C) => C.service === d)?.instances.length ?? 0
+          state: he(d),
+          count: S.value.find((N) => N.service === d)?.instances.length ?? 0
         })),
-        paths: De,
-        width: Math.max(Ue, 200),
-        height: Math.max(ne, 80)
+        paths: Oe,
+        width: Math.max(ze, 200),
+        height: Math.max(se, 80)
       };
-    }), fe = N(() => U.value.find((l) => l.service === M.value)?.instances ?? []);
-    async function g(l, n = {}, t) {
-      m.value = !0, A.value = "", I.value = "";
+    }), _e = R(() => S.value.find((l) => l.service === z.value)?.instances ?? []);
+    async function h(l, n = {}, t) {
+      m.value = !0, G.value = "", T.value = "";
       try {
-        const r = await se.client.request(l, n);
-        return A.value = t ? t(r) : "受け付けました。", r;
+        const r = await ue.client.request(l, n);
+        return G.value = t ? t(r) : "受け付けました。", r;
       } catch (r) {
-        return I.value = r.message, null;
+        return T.value = r.message, null;
       } finally {
         m.value = !1;
       }
     }
-    function he() {
-      const l = {};
-      R.value !== "" && R.value !== null && (l.run_number = Number(R.value));
-      const n = l.run_number ?? u.value.run_number ?? "（未設定）";
-      confirm(`ラン ${n} を開始しますか？`) && (g("start_run", l, () => "ラン開始を受け付けました。進捗は下に表示します。"), R.value = "");
-    }
-    function _e() {
-      confirm(`ラン ${u.value.latest_run_number ?? ""} を停止しますか？`) && g("stop_run", {}, () => "ラン停止を受け付けました。");
-    }
     function ge() {
-      const l = Number(R.value);
-      if (!Number.isInteger(l) || l < 0) {
-        I.value = "ラン番号は 0 以上の整数です";
-        return;
-      }
-      g("set_run_number", { run_number: l }, (n) => `次のラン番号を ${n.run_number} にしました。`), R.value = "";
+      const l = {};
+      U.value !== "" && U.value !== null && (l.run_number = Number(U.value));
+      const n = l.run_number ?? a.value.run_number ?? "（未設定）";
+      confirm(`ラン ${n} を開始しますか？`) && (h("start_run", l, () => "ラン開始を受け付けました。進捗は下に表示します。"), U.value = "");
     }
     function ye() {
-      const l = T.value === "all" ? ["all"] : [T.value];
-      confirm(`${L.value} を ${T.value} に送りますか？`) && g(
+      confirm(`ラン ${a.value.latest_run_number ?? ""} を停止しますか？`) && h("stop_run", {}, () => "ラン停止を受け付けました。");
+    }
+    function ke() {
+      const l = Number(U.value);
+      if (!Number.isInteger(l) || l < 0) {
+        T.value = "ラン番号は 0 以上の整数です";
+        return;
+      }
+      h("set_run_number", { run_number: l }, (n) => `次のラン番号を ${n.run_number} にしました。`), U.value = "";
+    }
+    function qe() {
+      const l = B.value === "all" ? ["all"] : [B.value];
+      confirm(`${H.value} を ${B.value} に送りますか？`) && h(
         "change_state",
-        { command: L.value, services: l },
+        { command: H.value, services: l },
         (n) => `${n.command} を送りました（受信プロセス数 ${n.receivers}）。`
       );
     }
-    function ke() {
-      g("set_run_comment", { comment: G.value }, () => "ランコメントを設定しました。").then((l) => {
-        l && (G.value = "");
-      });
-    }
-    function ie(l, n) {
-      g("set_hook", { name: l, command: n }, (t) => t.command ? `${X[l]} を設定しました。` : `${X[l]} を解除しました。`).then((t) => {
-        t && delete H.value[l];
-      });
-    }
-    function qe(l) {
-      confirm(`${X[l]} のスクリプトを今すぐ実行しますか？`) && g("run_hook", { name: l }, () => "実行を受け付けました。結果は下の操作記録に出ます。");
-    }
     function xe() {
-      p.value = {
-        registry_url: u.value.registry_url ?? "",
-        metrics_url: u.value.metrics_url ?? "",
-        separator: u.value.separator ?? ":",
-        step_timeout: u.value.step_timeout ?? 60,
-        auto_increment: u.value.auto_increment ?? !0,
-        hook_timeout: u.value.hook_timeout ?? 60,
-        stop_to_idle: u.value.stop_to_idle ?? !0
-      }, Y.value?.showModal();
+      h("set_run_comment", { comment: X.value }, () => "ランコメントを設定しました。").then((l) => {
+        l && (X.value = "");
+      });
     }
-    async function $e() {
-      await g(
+    function pe(l, n) {
+      h("set_hook", { name: l, command: n }, (t) => t.command ? `${A[l]} を設定しました。` : `${A[l]} を解除しました。`).then((t) => {
+        t && delete Q.value[l];
+      });
+    }
+    function we(l) {
+      confirm(`${A[l]} のスクリプトを今すぐ実行しますか？`) && h("run_hook", { name: l }, () => "実行を受け付けました。結果は下の操作記録に出ます。");
+    }
+    function $e() {
+      C.value = {
+        devices: (a.value.snapshot_devices ?? []).join(", "),
+        dir: a.value.snapshot_dir ?? "",
+        stages: [...a.value.snapshot_stages ?? []]
+      };
+    }
+    async function Ce() {
+      const l = C.value;
+      await h("configure", {
+        snapshot_devices: l.devices.split(",").map((t) => t.trim()).filter(Boolean),
+        snapshot_dir: l.dir.trim(),
+        snapshot_stages: l.stages
+      }, () => "スケーラー記録の設定を保存しました。") && (C.value = null);
+    }
+    async function Ee(l) {
+      const n = { limit: 50 }, t = Number(l.run_number);
+      l.run_number !== "" && l.run_number !== null && Number.isInteger(t) && (n.run_number = t);
+      const i = (await h("list_snapshots", n, () => ""))?.snapshots.find((w) => w.id === l.id);
+      ne.value = i ? JSON.stringify(i.content, null, 1) : "見つかりません";
+    }
+    function Ne() {
+      p.value = {
+        registry_url: a.value.registry_url ?? "",
+        metrics_url: a.value.metrics_url ?? "",
+        separator: a.value.separator ?? ":",
+        step_timeout: a.value.step_timeout ?? 60,
+        auto_increment: a.value.auto_increment ?? !0,
+        hook_timeout: a.value.hook_timeout ?? 60,
+        stop_to_idle: a.value.stop_to_idle ?? !0
+      }, K.value?.showModal();
+    }
+    async function Re() {
+      await h(
         "configure",
         { ...p.value, step_timeout: Number(p.value.step_timeout), hook_timeout: Number(p.value.hook_timeout) },
         () => "接続設定を保存しました。"
-      ) && Y.value?.close();
+      ) && K.value?.close();
     }
-    function we(l) {
+    function Ue(l) {
       const { type: n = "", method: t = "", address: r = "", transport: i = "", ...w } = l.options;
-      c.value = {
+      f.value = {
         service: l.service,
         channel: l.channel,
         type: n,
         method: t,
         address: r,
         transport: i,
-        extra: Object.entries(w).map(([O, Q]) => `${O}=${Q}`).join(" ")
+        extra: Object.entries(w).map(([O, P]) => `${O}=${P}`).join(" ")
       };
     }
-    function Ee() {
-      const l = c.value, n = { type: l.type, method: l.method };
+    function Se() {
+      const l = f.value, n = { type: l.type, method: l.method };
       l.address.trim() && (n.address = l.address.trim()), l.transport.trim() && (n.transport = l.transport.trim());
       for (const t of l.extra.split(/\s+/).filter(Boolean)) {
         const [r, ...i] = t.split("=");
         n[r] = i.join("=");
       }
-      g(
+      h(
         "set_endpoint",
         { service: l.service.trim(), channel: l.channel.trim(), options: n },
         () => `エンドポイント ${l.service}:${l.channel} を保存しました。次の CONNECT から有効です。`
       ).then((t) => {
-        t && (c.value = re());
+        t && (f.value = ie());
       });
     }
-    function Ce(l) {
-      confirm(`エンドポイント ${l.service}:${l.channel} を削除しますか？`) && g("delete_endpoint", { service: l.service, channel: l.channel }, () => "削除しました。");
+    function Ve(l) {
+      confirm(`エンドポイント ${l.service}:${l.channel} を削除しますか？`) && h("delete_endpoint", { service: l.service, channel: l.channel }, () => "削除しました。");
     }
-    function Ne() {
-      g("add_link", { ...q.value }, () => "リンクを追加しました。次の CONNECT から有効です。").then((l) => {
-        l && (q.value = { from_service: "", from_channel: "", to_service: "", to_channel: "" });
+    function De() {
+      h("add_link", { ...$.value }, () => "リンクを追加しました。次の CONNECT から有効です。").then((l) => {
+        l && ($.value = { from_service: "", from_channel: "", to_service: "", to_channel: "" });
       });
     }
-    function Re(l) {
-      confirm(`リンク ${l.from_service}:${l.from_channel} → ${l.to_service}:${l.to_channel} を削除しますか？`) && g("delete_link", { ...l }, () => "リンクを削除しました。");
+    function je(l) {
+      confirm(`リンク ${l.from_service}:${l.from_channel} → ${l.to_service}:${l.to_channel} を削除しますか？`) && h("delete_link", { ...l }, () => "リンクを削除しました。");
     }
-    function ve(l) {
-      return D.value.endpoints.filter((n) => n.service === l).map((n) => n.channel);
+    function ce(l) {
+      return V.value.endpoints.filter((n) => n.service === l).map((n) => n.channel);
     }
-    function j(l, n = 1) {
+    function I(l, n = 1) {
       return typeof l == "number" ? l.toFixed(n) : "–";
     }
-    function te(l) {
+    function F(l) {
       if (!l) return "";
       const n = new Date(l);
       return Number.isNaN(n.getTime()) ? l : n.toLocaleString();
     }
-    return Se(() => {
-      oe = se.client.subscribe("nestdaq", (l) => {
-        Z.value = !!l.connected, "online" in l && (u.value = l);
+    return Me(() => {
+      de = ue.client.subscribe("nestdaq", (l) => {
+        Y.value = !!l.connected, "online" in l && (a.value = l);
       });
-    }), Me(() => oe?.()), (l, n) => (s(), o("article", Le, [
-      (s(), Oe(je("style"), null, {
-        default: Ie(() => [
-          y(a(Te(Ae)), 1)
+    }), Te(() => de?.()), (l, n) => (o(), u("article", Xe, [
+      (o(), Be(Ae("style"), null, {
+        default: Le(() => [
+          y(s(Ye(Ke)), 1)
         ]),
         _: 1
       })),
-      e("header", Ye, [
+      e("header", Qe, [
         e("div", null, [
           e("h2", null, [
-            n[25] || (n[25] = y("NestDAQ ", -1)),
+            n[30] || (n[30] = y("NestDAQ ", -1)),
             e("span", {
               class: "nestdaq-badge",
-              "data-state": k.value ? u.value.summary : "NONE"
-            }, a(k.value ? u.value.summary : Z.value ? "Redis 未接続" : "ノード未接続"), 9, Ge)
+              "data-state": k.value ? a.value.summary : "NONE"
+            }, s(k.value ? a.value.summary : Y.value ? "Redis 未接続" : "ノード未接続"), 9, We)
           ]),
-          e("p", null, a(u.value.registry_url || "接続先未設定") + " · プロセス " + a(ce.value) + " 個 · 更新 " + a(te(u.value.polled_at)), 1)
+          e("p", null, s(a.value.registry_url || "接続先未設定") + " · プロセス " + s(fe.value) + " 個 · 更新 " + s(F(a.value.polled_at)), 1)
         ]),
         e("button", {
           type: "button",
-          onClick: xe
+          onClick: Ne
         }, "接続設定")
       ]),
-      u.value.error ? (s(), o("p", He, a(u.value.error), 1)) : E("", !0),
-      u.value.metrics_error ? (s(), o("p", Xe, a(u.value.metrics_error), 1)) : E("", !0),
-      A.value ? (s(), o("p", Ke, a(A.value), 1)) : E("", !0),
-      I.value ? (s(), o("p", Qe, a(I.value), 1)) : E("", !0),
-      e("section", We, [
-        e("div", Fe, [
-          n[26] || (n[26] = e("span", null, "次のラン番号", -1)),
-          e("span", Pe, a(u.value.run_number ?? "–"), 1),
-          e("span", null, "最後に開始したラン: " + a(u.value.latest_run_number ?? "–"), 1)
+      a.value.error ? (o(), u("p", Fe, s(a.value.error), 1)) : q("", !0),
+      a.value.metrics_error ? (o(), u("p", Pe, s(a.value.metrics_error), 1)) : q("", !0),
+      G.value ? (o(), u("p", Je, s(G.value), 1)) : q("", !0),
+      T.value ? (o(), u("p", Ze, s(T.value), 1)) : q("", !0),
+      e("section", et, [
+        e("div", tt, [
+          n[31] || (n[31] = e("span", null, "次のラン番号", -1)),
+          e("span", nt, s(a.value.run_number ?? "–"), 1),
+          e("span", null, "最後に開始したラン: " + s(a.value.latest_run_number ?? "–"), 1)
         ]),
         e("div", null, [
-          e("div", Je, [
+          e("div", lt, [
             e("button", {
               type: "button",
               class: "primary",
-              disabled: !k.value || m.value || z.value || ue.value,
-              onClick: he
-            }, "ラン開始", 8, Ze),
+              disabled: !k.value || m.value || L.value || ve.value,
+              onClick: ge
+            }, "ラン開始", 8, st),
             e("button", {
               type: "button",
               class: "danger",
-              disabled: !k.value || m.value || z.value || !ue.value,
-              onClick: _e
-            }, "ラン停止", 8, et),
+              disabled: !k.value || m.value || L.value || !ve.value,
+              onClick: ye
+            }, "ラン停止", 8, at),
             e("label", null, [
-              n[27] || (n[27] = y("番号 ", -1)),
+              n[32] || (n[32] = y("番号 ", -1)),
               v(e("input", {
-                "onUpdate:modelValue": n[0] || (n[0] = (t) => R.value = t),
+                "onUpdate:modelValue": n[0] || (n[0] = (t) => U.value = t),
                 type: "number",
                 min: "0",
                 step: "1",
                 style: { width: "7rem" },
                 placeholder: "次の番号"
               }, null, 512), [
-                [x, R.value]
+                [x, U.value]
               ])
             ]),
             e("button", {
               type: "button",
-              disabled: !k.value || m.value || R.value === "",
-              onClick: ge
-            }, "設定", 8, tt),
+              disabled: !k.value || m.value || U.value === "",
+              onClick: ke
+            }, "設定", 8, ot),
             e("button", {
               type: "button",
               disabled: !k.value || m.value,
-              onClick: n[1] || (n[1] = (t) => g("increment_run_number", {}, (r) => `次のラン番号を ${r.run_number} にしました。`))
-            }, "+1", 8, nt)
+              onClick: n[1] || (n[1] = (t) => h("increment_run_number", {}, (r) => `次のラン番号を ${r.run_number} にしました。`))
+            }, "+1", 8, rt)
           ]),
           e("form", {
             class: "nestdaq-row",
-            onSubmit: B(ke, ["prevent"])
+            onSubmit: M(xe, ["prevent"])
           }, [
-            e("span", null, "コメント: " + a(u.value.run_comment || "（なし）"), 1),
+            e("span", null, "コメント: " + s(a.value.run_comment || "（なし）"), 1),
             v(e("input", {
-              "onUpdate:modelValue": n[2] || (n[2] = (t) => G.value = t),
+              "onUpdate:modelValue": n[2] || (n[2] = (t) => X.value = t),
               size: "30",
               maxlength: "1000",
               placeholder: "ランコメント"
             }, null, 512), [
-              [x, G.value]
+              [x, X.value]
             ]),
             e("button", {
               type: "submit",
               disabled: !k.value || m.value
-            }, "設定", 8, lt)
+            }, "設定", 8, ut)
           ], 32),
-          u.value.daq_error_status ? (s(), o("p", at, "エラー状態（run_info:daq_error_status）: " + a(u.value.daq_error_status), 1)) : E("", !0),
-          e("p", st, "開始: pre-start → CONNECT → INIT TASK → RUN → post-start。停止: pre-stop → STOP" + a(u.value.stop_to_idle ? " → RESET TASK → RESET DEVICE" : "") + " → post-stop。各状態を最大 " + a(u.value.step_timeout) + " 秒待ちます。停止後に番号を 1 増やす: " + a(u.value.auto_increment ? "する" : "しない") + "（接続設定で変更）。", 1),
-          $.value ? (s(), o("div", {
+          a.value.daq_error_status ? (o(), u("p", dt, "エラー状態（run_info:daq_error_status）: " + s(a.value.daq_error_status), 1)) : q("", !0),
+          e("p", it, "開始: pre-start → CONNECT → INIT TASK → RUN → post-start。停止: pre-stop → STOP" + s(a.value.stop_to_idle ? " → RESET TASK → RESET DEVICE" : "") + " → post-stop。各状態を最大 " + s(a.value.step_timeout) + " 秒待ちます。停止後に番号を 1 増やす: " + s(a.value.auto_increment ? "する" : "しない") + "（接続設定で変更）。", 1),
+          E.value ? (o(), u("div", {
             key: 1,
             class: "nestdaq-job",
-            "data-status": $.value.status,
+            "data-status": E.value.status,
             role: "status"
           }, [
-            e("strong", null, a(pe[$.value.operation] ?? $.value.operation), 1),
-            y(": " + a({ running: "実行中", succeeded: "完了", failed: "失敗", cancelled: "中止" }[$.value.status]) + " ", 1),
-            $.value.status === "running" ? (s(), o("span", rt, " — " + a($.value.step), 1)) : E("", !0),
-            $.value.message ? (s(), o("span", ut, " — " + a($.value.message), 1)) : E("", !0),
-            e("small", null, " (" + a(te($.value.started_at)) + ")", 1),
-            z.value ? (s(), o("button", {
+            e("strong", null, s(be[E.value.operation] ?? E.value.operation), 1),
+            y(": " + s({ running: "実行中", succeeded: "完了", failed: "失敗", cancelled: "中止" }[E.value.status]) + " ", 1),
+            E.value.status === "running" ? (o(), u("span", mt, " — " + s(E.value.step), 1)) : q("", !0),
+            E.value.message ? (o(), u("span", pt, " — " + s(E.value.message), 1)) : q("", !0),
+            e("small", null, " (" + s(F(E.value.started_at)) + ")", 1),
+            L.value ? (o(), u("button", {
               key: 2,
               type: "button",
               disabled: m.value,
-              onClick: n[3] || (n[3] = (t) => g("cancel_job", {}, () => "待機を中止しました。"))
-            }, "待機を中止", 8, dt)) : E("", !0)
-          ], 8, ot)) : E("", !0)
+              onClick: n[3] || (n[3] = (t) => h("cancel_job", {}, () => "待機を中止しました。"))
+            }, "待機を中止", 8, ct)) : q("", !0)
+          ], 8, vt)) : q("", !0)
         ])
       ]),
-      e("section", it, [
-        n[31] || (n[31] = e("h3", null, "サービスとプロセス", -1)),
+      e("section", bt, [
+        n[36] || (n[36] = e("h3", null, "サービスとプロセス", -1)),
         e("table", null, [
-          n[29] || (n[29] = e("thead", null, [
+          n[34] || (n[34] = e("thead", null, [
             e("tr", null, [
               e("th", null, "サービス"),
               e("th", { class: "num" }, "数"),
@@ -326,33 +350,33 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ])
           ], -1)),
           e("tbody", null, [
-            (s(!0), o(f, null, h(U.value, (t) => (s(), o("tr", {
+            (o(!0), u(c, null, b(S.value, (t) => (o(), u("tr", {
               key: t.service
             }, [
-              e("td", null, a(t.service), 1),
-              e("td", vt, a(t.instances.length), 1),
+              e("td", null, s(t.service), 1),
+              e("td", ft, s(t.instances.length), 1),
               e("td", null, [
-                (s(!0), o(f, null, h(t.counts, (r, i) => (s(), o("span", {
+                (o(!0), u(c, null, b(t.counts, (r, i) => (o(), u("span", {
                   key: i,
                   class: "nestdaq-badge",
                   "data-state": i,
                   style: { "margin-right": ".25rem" }
-                }, a(i) + " " + a(r), 9, mt))), 128))
+                }, s(i) + " " + s(r), 9, ht))), 128))
               ]),
               e("td", null, [
                 e("button", {
                   type: "button",
-                  onClick: (r) => M.value = M.value === t.service ? "" : t.service
-                }, a(M.value === t.service ? "閉じる" : "詳細"), 9, pt)
+                  onClick: (r) => z.value = z.value === t.service ? "" : t.service
+                }, s(z.value === t.service ? "閉じる" : "詳細"), 9, _t)
               ])
             ]))), 128)),
-            U.value.length ? E("", !0) : (s(), o("tr", ct, [...n[28] || (n[28] = [
+            S.value.length ? q("", !0) : (o(), u("tr", gt, [...n[33] || (n[33] = [
               e("td", { colspan: "4" }, "登録されているプロセスはありません。", -1)
             ])]))
           ])
         ]),
-        M.value ? (s(), o("table", bt, [
-          n[30] || (n[30] = e("thead", null, [
+        z.value ? (o(), u("table", yt, [
+          n[35] || (n[35] = e("thead", null, [
             e("tr", null, [
               e("th", null, "インスタンス"),
               e("th", null, "状態"),
@@ -367,38 +391,38 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ])
           ], -1)),
           e("tbody", null, [
-            (s(!0), o(f, null, h(fe.value, (t) => (s(), o("tr", {
+            (o(!0), u(c, null, b(_e.value, (t) => (o(), u("tr", {
               key: t.instance
             }, [
-              e("td", null, a(t.instance), 1),
+              e("td", null, s(t.instance), 1),
               e("td", null, [
                 e("span", {
                   class: "nestdaq-badge",
                   "data-state": t.state
-                }, a(t.state), 9, ft)
+                }, s(t.state), 9, kt)
               ]),
-              e("td", null, a(t.host || "") + " " + a(t.ip ? `(${t.ip})` : ""), 1),
-              e("td", ht, a(j(t.cpu)), 1),
-              e("td", _t, a(j(t.ram)), 1),
-              e("td", gt, a(j(t.msg_in, 0)), 1),
-              e("td", yt, a(j(t.msg_out, 0)), 1),
-              e("td", kt, a(j(t.mb_in, 3)), 1),
-              e("td", qt, a(j(t.mb_out, 3)), 1),
-              e("td", null, a(t.updated), 1)
+              e("td", null, s(t.host || "") + " " + s(t.ip ? `(${t.ip})` : ""), 1),
+              e("td", qt, s(I(t.cpu)), 1),
+              e("td", xt, s(I(t.ram)), 1),
+              e("td", wt, s(I(t.msg_in, 0)), 1),
+              e("td", $t, s(I(t.msg_out, 0)), 1),
+              e("td", Ct, s(I(t.mb_in, 3)), 1),
+              e("td", Et, s(I(t.mb_out, 3)), 1),
+              e("td", null, s(t.updated), 1)
             ]))), 128))
           ])
-        ])) : E("", !0)
+        ])) : q("", !0)
       ]),
-      e("section", xt, [
-        n[42] || (n[42] = e("h3", null, "トポロジー", -1)),
-        e("div", $t, [
-          (s(), o("svg", {
-            width: K.value.width,
-            height: K.value.height + 40,
+      e("section", Nt, [
+        n[47] || (n[47] = e("h3", null, "トポロジー", -1)),
+        e("div", Rt, [
+          (o(), u("svg", {
+            width: W.value.width,
+            height: W.value.height + 40,
             role: "img",
             "aria-label": "サービス間の接続"
           }, [
-            n[32] || (n[32] = e("defs", null, [
+            n[37] || (n[37] = e("defs", null, [
               e("marker", {
                 id: "nestdaq-arrow",
                 viewBox: "0 0 10 10",
@@ -414,27 +438,27 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
                 })
               ])
             ], -1)),
-            (s(!0), o(f, null, h(K.value.paths, (t) => (s(), o("g", {
+            (o(!0), u(c, null, b(W.value.paths, (t) => (o(), u("g", {
               key: t.key,
               class: "edge"
             }, [
               e("path", {
                 d: t.d,
                 "marker-end": "url(#nestdaq-arrow)"
-              }, null, 8, Et),
+              }, null, 8, St),
               e("text", {
                 x: t.lx,
                 y: t.ly,
                 "text-anchor": "middle"
-              }, a(t.label), 9, Ct)
+              }, s(t.label), 9, Vt)
             ]))), 128)),
-            (s(!0), o(f, null, h(K.value.nodes, (t) => (s(), o("g", {
+            (o(!0), u(c, null, b(W.value.nodes, (t) => (o(), u("g", {
               key: t.name,
               class: "node",
               "data-state": t.state,
-              "data-selected": M.value === t.name,
+              "data-selected": z.value === t.name,
               style: { cursor: "pointer" },
-              onClick: (r) => M.value = t.name
+              onClick: (r) => z.value = t.name
             }, [
               e("rect", {
                 x: t.x,
@@ -442,24 +466,24 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
                 width: t.W,
                 height: t.H,
                 rx: "8"
-              }, null, 8, Rt),
+              }, null, 8, jt),
               e("text", {
                 x: t.x + 10,
                 y: t.y + 21
-              }, a(t.name), 9, Ut),
+              }, s(t.name), 9, zt),
               e("text", {
                 class: "sub",
                 x: t.x + 10,
                 y: t.y + 40
-              }, a(t.count) + " プロセス · " + a(t.state === "NONE" ? "未起動" : t.state), 9, Dt)
-            ], 8, Nt))), 128))
-          ], 8, wt))
+              }, s(t.count) + " プロセス · " + s(t.state === "NONE" ? "未起動" : t.state), 9, Ot)
+            ], 8, Dt))), 128))
+          ], 8, Ut))
         ]),
         e("details", null, [
-          e("summary", null, "接続情報を編集（エンドポイント " + a(D.value.endpoints.length) + "・リンク " + a(D.value.links.length) + "）", 1),
-          n[41] || (n[41] = e("p", null, "変更は Redis の daq_service:topology に書き込まれ、各プロセスが次に CONNECT するときに使われます。", -1)),
+          e("summary", null, "接続情報を編集（エンドポイント " + s(V.value.endpoints.length) + "・リンク " + s(V.value.links.length) + "）", 1),
+          n[46] || (n[46] = e("p", null, "変更は Redis の daq_service:topology に書き込まれ、各プロセスが次に CONNECT するときに使われます。", -1)),
           e("table", null, [
-            n[33] || (n[33] = e("thead", null, [
+            n[38] || (n[38] = e("thead", null, [
               e("tr", null, [
                 e("th", null, "サービス"),
                 e("th", null, "チャネル"),
@@ -471,93 +495,93 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               ])
             ], -1)),
             e("tbody", null, [
-              (s(!0), o(f, null, h(D.value.endpoints, (t) => (s(), o("tr", {
+              (o(!0), u(c, null, b(V.value.endpoints, (t) => (o(), u("tr", {
                 key: t.service + ":" + t.channel
               }, [
-                e("td", null, a(t.service), 1),
-                e("td", null, a(t.channel), 1),
-                e("td", null, a(t.options.type), 1),
-                e("td", null, a(t.options.method), 1),
-                e("td", null, a(t.options.address), 1),
-                e("td", null, a(Object.entries(t.options).filter(([r]) => !["type", "method", "address"].includes(r)).map(([r, i]) => `${r}=${i}`).join(" ")), 1),
+                e("td", null, s(t.service), 1),
+                e("td", null, s(t.channel), 1),
+                e("td", null, s(t.options.type), 1),
+                e("td", null, s(t.options.method), 1),
+                e("td", null, s(t.options.address), 1),
+                e("td", null, s(Object.entries(t.options).filter(([r]) => !["type", "method", "address"].includes(r)).map(([r, i]) => `${r}=${i}`).join(" ")), 1),
                 e("td", null, [
                   e("button", {
                     type: "button",
                     disabled: m.value,
-                    onClick: (r) => we(t)
-                  }, "編集", 8, Vt),
+                    onClick: (r) => Ue(t)
+                  }, "編集", 8, It),
                   e("button", {
                     type: "button",
                     disabled: m.value,
-                    onClick: (r) => Ce(t)
-                  }, "削除", 8, St)
+                    onClick: (r) => Ve(t)
+                  }, "削除", 8, Mt)
                 ])
               ]))), 128))
             ])
           ]),
           e("form", {
             class: "nestdaq-row",
-            onSubmit: B(Ee, ["prevent"])
+            onSubmit: M(Se, ["prevent"])
           }, [
             v(e("input", {
-              "onUpdate:modelValue": n[4] || (n[4] = (t) => c.value.service = t),
+              "onUpdate:modelValue": n[4] || (n[4] = (t) => f.value.service = t),
               placeholder: "サービス",
               required: "",
               size: "10"
             }, null, 512), [
-              [x, c.value.service]
+              [x, f.value.service]
             ]),
             v(e("input", {
-              "onUpdate:modelValue": n[5] || (n[5] = (t) => c.value.channel = t),
+              "onUpdate:modelValue": n[5] || (n[5] = (t) => f.value.channel = t),
               placeholder: "チャネル",
               required: "",
               size: "8"
             }, null, 512), [
-              [x, c.value.channel]
+              [x, f.value.channel]
             ]),
             v(e("select", {
-              "onUpdate:modelValue": n[6] || (n[6] = (t) => c.value.type = t)
+              "onUpdate:modelValue": n[6] || (n[6] = (t) => f.value.type = t)
             }, [
-              (s(), o(f, null, h(["push", "pull", "pub", "sub", "req", "rep", "dealer", "router", "pair"], (t) => e("option", { key: t }, a(t), 1)), 64))
+              (o(), u(c, null, b(["push", "pull", "pub", "sub", "req", "rep", "dealer", "router", "pair"], (t) => e("option", { key: t }, s(t), 1)), 64))
             ], 512), [
-              [S, c.value.type]
+              [j, f.value.type]
             ]),
             v(e("select", {
-              "onUpdate:modelValue": n[7] || (n[7] = (t) => c.value.method = t)
-            }, [...n[34] || (n[34] = [
+              "onUpdate:modelValue": n[7] || (n[7] = (t) => f.value.method = t)
+            }, [...n[39] || (n[39] = [
               e("option", null, "bind", -1),
               e("option", null, "connect", -1)
             ])], 512), [
-              [S, c.value.method]
+              [j, f.value.method]
             ]),
             v(e("input", {
-              "onUpdate:modelValue": n[8] || (n[8] = (t) => c.value.address = t),
+              "onUpdate:modelValue": n[8] || (n[8] = (t) => f.value.address = t),
               placeholder: "address（任意）",
               size: "14"
             }, null, 512), [
-              [x, c.value.address]
+              [x, f.value.address]
             ]),
             v(e("input", {
-              "onUpdate:modelValue": n[9] || (n[9] = (t) => c.value.transport = t),
+              "onUpdate:modelValue": n[9] || (n[9] = (t) => f.value.transport = t),
               placeholder: "transport（任意）",
               size: "8"
             }, null, 512), [
-              [x, c.value.transport]
+              [x, f.value.transport]
             ]),
             v(e("input", {
-              "onUpdate:modelValue": n[10] || (n[10] = (t) => c.value.extra = t),
+              "onUpdate:modelValue": n[10] || (n[10] = (t) => f.value.extra = t),
               placeholder: "その他 例: autoSubChannel=true",
               size: "24"
             }, null, 512), [
-              [x, c.value.extra]
+              [x, f.value.extra]
             ]),
             e("button", {
               type: "submit",
               disabled: !k.value || m.value
-            }, "エンドポイントを保存", 8, Mt)
+            }, "エンドポイントを保存", 8, Tt)
           ], 32),
-          e("table", Ot, [
-            n[35] || (n[35] = e("thead", null, [
+          e("table", Bt, [
+            n[40] || (n[40] = e("thead", null, [
               e("tr", null, [
                 e("th", null, "接続元"),
                 e("th", null, "接続先"),
@@ -565,172 +589,275 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               ])
             ], -1)),
             e("tbody", null, [
-              (s(!0), o(f, null, h(D.value.links, (t) => (s(), o("tr", {
+              (o(!0), u(c, null, b(V.value.links, (t) => (o(), u("tr", {
                 key: `${t.from_service}:${t.from_channel},${t.to_service}:${t.to_channel}`
               }, [
-                e("td", null, a(t.from_service) + ":" + a(t.from_channel), 1),
-                e("td", null, a(t.to_service) + ":" + a(t.to_channel), 1),
+                e("td", null, s(t.from_service) + ":" + s(t.from_channel), 1),
+                e("td", null, s(t.to_service) + ":" + s(t.to_channel), 1),
                 e("td", null, [
                   e("button", {
                     type: "button",
                     disabled: m.value,
-                    onClick: (r) => Re(t)
-                  }, "削除", 8, jt)
+                    onClick: (r) => je(t)
+                  }, "削除", 8, At)
                 ])
               ]))), 128))
             ])
           ]),
           e("form", {
             class: "nestdaq-row",
-            onSubmit: B(Ne, ["prevent"])
+            onSubmit: M(De, ["prevent"])
           }, [
             v(e("select", {
-              "onUpdate:modelValue": n[11] || (n[11] = (t) => q.value.from_service = t),
+              "onUpdate:modelValue": n[11] || (n[11] = (t) => $.value.from_service = t),
               required: ""
             }, [
-              n[36] || (n[36] = e("option", {
+              n[41] || (n[41] = e("option", {
                 value: "",
                 disabled: ""
               }, "接続元サービス", -1)),
-              (s(!0), o(f, null, h(ee.value, (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
+              (o(!0), u(c, null, b(le.value, (t) => (o(), u("option", { key: t }, s(t), 1))), 128))
             ], 512), [
-              [S, q.value.from_service]
+              [j, $.value.from_service]
             ]),
             v(e("select", {
-              "onUpdate:modelValue": n[12] || (n[12] = (t) => q.value.from_channel = t),
+              "onUpdate:modelValue": n[12] || (n[12] = (t) => $.value.from_channel = t),
               required: ""
             }, [
-              n[37] || (n[37] = e("option", {
+              n[42] || (n[42] = e("option", {
                 value: "",
                 disabled: ""
               }, "チャネル", -1)),
-              (s(!0), o(f, null, h(ve(q.value.from_service), (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
+              (o(!0), u(c, null, b(ce($.value.from_service), (t) => (o(), u("option", { key: t }, s(t), 1))), 128))
             ], 512), [
-              [S, q.value.from_channel]
+              [j, $.value.from_channel]
             ]),
-            n[40] || (n[40] = y(" → ", -1)),
+            n[45] || (n[45] = y(" → ", -1)),
             v(e("select", {
-              "onUpdate:modelValue": n[13] || (n[13] = (t) => q.value.to_service = t),
+              "onUpdate:modelValue": n[13] || (n[13] = (t) => $.value.to_service = t),
               required: ""
             }, [
-              n[38] || (n[38] = e("option", {
+              n[43] || (n[43] = e("option", {
                 value: "",
                 disabled: ""
               }, "接続先サービス", -1)),
-              (s(!0), o(f, null, h(ee.value, (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
+              (o(!0), u(c, null, b(le.value, (t) => (o(), u("option", { key: t }, s(t), 1))), 128))
             ], 512), [
-              [S, q.value.to_service]
+              [j, $.value.to_service]
             ]),
             v(e("select", {
-              "onUpdate:modelValue": n[14] || (n[14] = (t) => q.value.to_channel = t),
+              "onUpdate:modelValue": n[14] || (n[14] = (t) => $.value.to_channel = t),
               required: ""
             }, [
-              n[39] || (n[39] = e("option", {
+              n[44] || (n[44] = e("option", {
                 value: "",
                 disabled: ""
               }, "チャネル", -1)),
-              (s(!0), o(f, null, h(ve(q.value.to_service), (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
+              (o(!0), u(c, null, b(ce($.value.to_service), (t) => (o(), u("option", { key: t }, s(t), 1))), 128))
             ], 512), [
-              [S, q.value.to_channel]
+              [j, $.value.to_channel]
             ]),
             e("button", {
               type: "submit",
               disabled: !k.value || m.value
-            }, "リンクを追加", 8, It)
+            }, "リンクを追加", 8, Lt)
           ], 32)
         ])
       ]),
-      e("section", Tt, [
+      e("section", Yt, [
         e("details", null, [
-          n[43] || (n[43] = e("summary", null, "開始・停止の前後に実行するスクリプト", -1)),
-          e("p", null, "設定は Redis の run_info:*_script に保存され、以前の metis_vue と共通です。実行ファイルは絶対パスで書き、引数を続けられます（シェルは通しません）。 実行できるのは " + a(u.value.allowed_dirs?.length ? u.value.allowed_dirs.join(", ") : "（未設定：このプラグインを担当するノードの /setup で「プログラムを実行できるディレクトリ」を設定してください）") + " の中のファイルだけです。 環境変数 METIS_HOOK、METIS_RUN_NUMBER、NESTDAQ_REGISTRY_URL を渡します。制限時間は " + a(u.value.hook_timeout) + " 秒です。pre-start が失敗すると開始を中止し、その他の失敗は報告して続けます。", 1),
+          n[48] || (n[48] = e("summary", null, "開始・停止の前後に実行するスクリプト", -1)),
+          e("p", null, "設定は Redis の run_info:*_script に保存され、以前の metis_vue と共通です。実行ファイルは絶対パスで書き、引数を続けられます（シェルは通しません）。 実行できるのは " + s(a.value.allowed_dirs?.length ? a.value.allowed_dirs.join(", ") : "（未設定：このプラグインを担当するノードの /setup で「プログラムを実行できるディレクトリ」を設定してください）") + " の中のファイルだけです。 環境変数 METIS_HOOK、METIS_RUN_NUMBER、NESTDAQ_REGISTRY_URL を渡します。制限時間は " + s(a.value.hook_timeout) + " 秒です。pre-start が失敗すると開始を中止し、その他の失敗は報告して続けます。", 1),
           e("table", null, [
             e("tbody", null, [
-              (s(), o(f, null, h(X, (t, r) => e("tr", { key: r }, [
-                e("th", null, a(t), 1),
-                e("td", zt, [
-                  e("code", null, a(u.value.hooks?.[r] || "（なし）"), 1)
+              (o(), u(c, null, b(A, (t, r) => e("tr", { key: r }, [
+                e("th", null, s(t), 1),
+                e("td", Gt, [
+                  e("code", null, s(a.value.hooks?.[r] || "（なし）"), 1)
                 ]),
                 e("td", null, [
                   e("input", {
-                    value: H.value[r] ?? u.value.hooks?.[r] ?? "",
+                    value: Q.value[r] ?? a.value.hooks?.[r] ?? "",
                     size: "28",
                     placeholder: "/path/to/script.sh 引数",
-                    onInput: (i) => H.value[r] = i.target.value
-                  }, null, 40, Bt)
+                    onInput: (i) => Q.value[r] = i.target.value
+                  }, null, 40, Ht)
                 ]),
-                e("td", At, [
+                e("td", Kt, [
                   e("button", {
                     type: "button",
                     disabled: !k.value || m.value,
-                    onClick: (i) => ie(r, H.value[r] ?? u.value.hooks?.[r] ?? "")
-                  }, "設定", 8, Lt),
+                    onClick: (i) => pe(r, Q.value[r] ?? a.value.hooks?.[r] ?? "")
+                  }, "設定", 8, Xt),
                   e("button", {
                     type: "button",
-                    disabled: !k.value || m.value || !u.value.hooks?.[r],
-                    onClick: (i) => ie(r, "")
-                  }, "解除", 8, Yt),
+                    disabled: !k.value || m.value || !a.value.hooks?.[r],
+                    onClick: (i) => pe(r, "")
+                  }, "解除", 8, Qt),
                   e("button", {
                     type: "button",
-                    disabled: !k.value || m.value || z.value || !u.value.hooks?.[r],
-                    onClick: (i) => qe(r)
-                  }, "今すぐ実行", 8, Gt)
+                    disabled: !k.value || m.value || L.value || !a.value.hooks?.[r],
+                    onClick: (i) => we(r)
+                  }, "今すぐ実行", 8, Wt)
                 ])
               ])), 64))
             ])
           ])
         ])
       ]),
-      e("section", Ht, [
+      e("section", Ft, [
         e("details", null, [
-          n[45] || (n[45] = e("summary", null, "状態遷移コマンドを個別に送る", -1)),
+          e("summary", null, "開始・停止時のスケーラー記録（" + s(a.value.snapshot_devices?.length ? a.value.snapshot_devices.join(", ") : "未設定") + "）", 1),
+          n[55] || (n[55] = e("p", null, "設定したデバイス（AMANEQ など）のスケーラーを、各段階で読み直して記録します。旧 metis_fastapi の /scaler/read/data と同じ形式で、ノードの記録に残し、保存先を指定すれば scaler.txt.run<番号>.<段階>.<日時> のファイルにも書きます。記録に失敗しても開始・停止は続けます。", -1)),
+          e("p", null, "段階: " + s((a.value.snapshot_stages ?? []).join(", ") || "なし") + " · 保存先: " + s(a.value.snapshot_dir || "（ファイルは書かない）"), 1),
+          e("div", Pt, [
+            e("button", {
+              type: "button",
+              disabled: !k.value || m.value,
+              onClick: $e
+            }, "設定を変更", 8, Jt),
+            e("button", {
+              type: "button",
+              disabled: !Y.value || m.value || !a.value.snapshot_devices?.length,
+              onClick: n[15] || (n[15] = (t) => h("take_snapshot", {}, (r) => r.error || "記録しました。"))
+            }, "今すぐ記録", 8, Zt)
+          ]),
+          C.value ? (o(), u("form", {
+            key: 0,
+            onSubmit: M(Ce, ["prevent"])
+          }, [
+            e("label", null, [
+              n[49] || (n[49] = y("デバイス ID（カンマ区切り） ", -1)),
+              v(e("input", {
+                "onUpdate:modelValue": n[16] || (n[16] = (t) => C.value.devices = t),
+                size: "40",
+                placeholder: "Akeno:amaneq"
+              }, null, 512), [
+                [x, C.value.devices]
+              ])
+            ]),
+            n[51] || (n[51] = e("br", null, null, -1)),
+            e("label", null, [
+              n[50] || (n[50] = y("ファイルの保存先 ", -1)),
+              v(e("input", {
+                "onUpdate:modelValue": n[17] || (n[17] = (t) => C.value.dir = t),
+                size: "40",
+                placeholder: "/home/polarize/data/scrdata"
+              }, null, 512), [
+                [x, C.value.dir]
+              ])
+            ]),
+            n[52] || (n[52] = e("br", null, null, -1)),
+            n[53] || (n[53] = e("span", null, "段階:", -1)),
+            (o(), u(c, null, b(A, (t, r) => e("label", {
+              key: r,
+              style: { "margin-right": ".6rem" }
+            }, [
+              v(e("input", {
+                "onUpdate:modelValue": n[18] || (n[18] = (i) => C.value.stages = i),
+                type: "checkbox",
+                value: r
+              }, null, 8, en), [
+                [re, C.value.stages]
+              ]),
+              y(" " + s(t), 1)
+            ])), 64)),
+            e("div", tn, [
+              e("button", {
+                type: "submit",
+                disabled: m.value
+              }, "保存", 8, nn),
+              e("button", {
+                type: "button",
+                onClick: n[19] || (n[19] = (t) => C.value = null)
+              }, "取り消し")
+            ])
+          ], 32)) : q("", !0),
+          a.value.recent_snapshots?.length ? (o(), u("table", ln, [
+            n[54] || (n[54] = e("thead", null, [
+              e("tr", null, [
+                e("th", null, "時刻"),
+                e("th", null, "ラン"),
+                e("th", null, "段階"),
+                e("th", null, "結果"),
+                e("th", null, "ファイル"),
+                e("th")
+              ])
+            ], -1)),
+            e("tbody", null, [
+              (o(!0), u(c, null, b(a.value.recent_snapshots, (t) => (o(), u("tr", {
+                key: t.id
+              }, [
+                e("td", null, s(F(t.at)), 1),
+                e("td", null, s(t.run_number), 1),
+                e("td", null, s(t.stage), 1),
+                e("td", sn, s(t.status === 0 ? "OK" : t.message), 1),
+                e("td", an, [
+                  e("code", null, s(t.file), 1)
+                ]),
+                e("td", null, [
+                  e("button", {
+                    type: "button",
+                    disabled: m.value,
+                    onClick: (r) => Ee(t)
+                  }, "内容", 8, on)
+                ])
+              ]))), 128))
+            ])
+          ])) : q("", !0),
+          ne.value ? (o(), u("pre", rn, s(ne.value), 1)) : q("", !0)
+        ])
+      ]),
+      e("section", un, [
+        e("details", null, [
+          n[57] || (n[57] = e("summary", null, "状態遷移コマンドを個別に送る", -1)),
           e("form", {
             class: "nestdaq-row",
-            onSubmit: B(ye, ["prevent"])
+            onSubmit: M(qe, ["prevent"])
           }, [
             v(e("select", {
-              "onUpdate:modelValue": n[15] || (n[15] = (t) => L.value = t)
+              "onUpdate:modelValue": n[20] || (n[20] = (t) => H.value = t)
             }, [
-              (s(!0), o(f, null, h(u.value.commands ?? [], (t) => (s(), o("option", { key: t }, a(t), 1))), 128))
+              (o(!0), u(c, null, b(a.value.commands ?? [], (t) => (o(), u("option", { key: t }, s(t), 1))), 128))
             ], 512), [
-              [S, L.value]
+              [j, H.value]
             ]),
             v(e("select", {
-              "onUpdate:modelValue": n[16] || (n[16] = (t) => T.value = t)
+              "onUpdate:modelValue": n[21] || (n[21] = (t) => B.value = t)
             }, [
-              n[44] || (n[44] = e("option", { value: "all" }, "all", -1)),
-              (s(!0), o(f, null, h(U.value, (t) => (s(), o("option", {
+              n[56] || (n[56] = e("option", { value: "all" }, "all", -1)),
+              (o(!0), u(c, null, b(S.value, (t) => (o(), u("option", {
                 key: t.service
-              }, a(t.service), 1))), 128))
+              }, s(t.service), 1))), 128))
             ], 512), [
-              [S, T.value]
+              [j, B.value]
             ]),
             e("button", {
               type: "submit",
-              disabled: !k.value || m.value || z.value
-            }, "送信", 8, Xt)
+              disabled: !k.value || m.value || L.value
+            }, "送信", 8, dn)
           ], 32),
-          n[46] || (n[46] = e("p", null, "END はプロセスを終了させます。待機はしないので、結果は上の状態表で確認してください。", -1))
+          n[58] || (n[58] = e("p", null, "END はプロセスを終了させます。待機はしないので、結果は上の状態表で確認してください。", -1))
         ])
       ]),
-      e("section", Kt, [
-        n[47] || (n[47] = e("h3", null, "このプラグインが行った操作", -1)),
-        e("div", Qt, [
+      e("section", vn, [
+        n[59] || (n[59] = e("h3", null, "このプラグインが行った操作", -1)),
+        e("div", mn, [
           e("table", null, [
             e("tbody", null, [
-              (s(!0), o(f, null, h(u.value.events ?? [], (t, r) => (s(), o("tr", {
+              (o(!0), u(c, null, b(a.value.events ?? [], (t, r) => (o(), u("tr", {
                 key: r,
                 "data-outcome": t.outcome
               }, [
-                e("td", null, a(te(t.at)), 1),
-                e("td", null, a(t.action), 1),
-                e("td", null, a(t.outcome), 1),
-                e("td", null, a(t.detail), 1)
-              ], 8, Wt))), 128))
+                e("td", null, s(F(t.at)), 1),
+                e("td", null, s(t.action), 1),
+                e("td", null, s(t.outcome), 1),
+                e("td", null, s(t.detail), 1)
+              ], 8, pn))), 128))
             ])
           ])
         ]),
-        n[48] || (n[48] = e("p", null, [
+        n[60] || (n[60] = e("p", null, [
           y("誰が操作したかを含む全記録は、このページを開いたノードの "),
           e("a", {
             href: "/api/operation-log",
@@ -741,16 +868,16 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       ]),
       e("dialog", {
         ref_key: "settingsDialog",
-        ref: Y,
+        ref: K,
         "aria-label": "NestDAQ 接続設定"
       }, [
         e("form", {
-          onSubmit: B($e, ["prevent"])
+          onSubmit: M(Re, ["prevent"])
         }, [
           e("label", null, [
-            n[49] || (n[49] = y("daq_service の Redis", -1)),
+            n[61] || (n[61] = y("daq_service の Redis", -1)),
             v(e("input", {
-              "onUpdate:modelValue": n[17] || (n[17] = (t) => p.value.registry_url = t),
+              "onUpdate:modelValue": n[22] || (n[22] = (t) => p.value.registry_url = t),
               required: "",
               placeholder: "redis://127.0.0.1:6379/0"
             }, null, 512), [
@@ -758,18 +885,18 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ])
           ]),
           e("label", null, [
-            n[50] || (n[50] = y("メトリクスの Redis（空欄で読まない）", -1)),
+            n[62] || (n[62] = y("メトリクスの Redis（空欄で読まない）", -1)),
             v(e("input", {
-              "onUpdate:modelValue": n[18] || (n[18] = (t) => p.value.metrics_url = t),
+              "onUpdate:modelValue": n[23] || (n[23] = (t) => p.value.metrics_url = t),
               placeholder: "redis://127.0.0.1:6379/1"
             }, null, 512), [
               [x, p.value.metrics_url]
             ])
           ]),
           e("label", null, [
-            n[51] || (n[51] = y("区切り文字", -1)),
+            n[63] || (n[63] = y("区切り文字", -1)),
             v(e("input", {
-              "onUpdate:modelValue": n[19] || (n[19] = (t) => p.value.separator = t),
+              "onUpdate:modelValue": n[24] || (n[24] = (t) => p.value.separator = t),
               maxlength: "3",
               size: "3"
             }, null, 512), [
@@ -777,9 +904,9 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ])
           ]),
           e("label", null, [
-            n[52] || (n[52] = y("各段階の待ち時間（秒）", -1)),
+            n[64] || (n[64] = y("各段階の待ち時間（秒）", -1)),
             v(e("input", {
-              "onUpdate:modelValue": n[20] || (n[20] = (t) => p.value.step_timeout = t),
+              "onUpdate:modelValue": n[25] || (n[25] = (t) => p.value.step_timeout = t),
               type: "number",
               min: "1",
               max: "3600"
@@ -787,28 +914,28 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               [x, p.value.step_timeout]
             ])
           ]),
-          e("label", Ft, [
+          e("label", cn, [
             v(e("input", {
-              "onUpdate:modelValue": n[21] || (n[21] = (t) => p.value.auto_increment = t),
+              "onUpdate:modelValue": n[26] || (n[26] = (t) => p.value.auto_increment = t),
               type: "checkbox"
             }, null, 512), [
-              [me, p.value.auto_increment]
+              [re, p.value.auto_increment]
             ]),
-            n[53] || (n[53] = y(" 停止後にラン番号を 1 増やす", -1))
+            n[65] || (n[65] = y(" 停止後にラン番号を 1 増やす", -1))
           ]),
-          e("label", Pt, [
+          e("label", bn, [
             v(e("input", {
-              "onUpdate:modelValue": n[22] || (n[22] = (t) => p.value.stop_to_idle = t),
+              "onUpdate:modelValue": n[27] || (n[27] = (t) => p.value.stop_to_idle = t),
               type: "checkbox"
             }, null, 512), [
-              [me, p.value.stop_to_idle]
+              [re, p.value.stop_to_idle]
             ]),
-            n[54] || (n[54] = y(" 停止時に RESET TASK・RESET DEVICE まで進める（IDLE にする）", -1))
+            n[66] || (n[66] = y(" 停止時に RESET TASK・RESET DEVICE まで進める（IDLE にする）", -1))
           ]),
           e("label", null, [
-            n[55] || (n[55] = y("スクリプトの制限時間（秒）", -1)),
+            n[67] || (n[67] = y("スクリプトの制限時間（秒）", -1)),
             v(e("input", {
-              "onUpdate:modelValue": n[23] || (n[23] = (t) => p.value.hook_timeout = t),
+              "onUpdate:modelValue": n[28] || (n[28] = (t) => p.value.hook_timeout = t),
               type: "number",
               min: "1",
               max: "3600"
@@ -816,15 +943,15 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               [x, p.value.hook_timeout]
             ])
           ]),
-          e("div", Jt, [
+          e("div", fn, [
             e("button", {
               type: "submit",
               class: "primary",
               disabled: m.value
-            }, "保存", 8, Zt),
+            }, "保存", 8, hn),
             e("button", {
               type: "button",
-              onClick: n[24] || (n[24] = (t) => Y.value.close())
+              onClick: n[29] || (n[29] = (t) => K.value.close())
             }, "閉じる")
           ])
         ], 32)
@@ -832,13 +959,13 @@ const Ae = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
     ]));
   }
 };
-function ln(J) {
-  return ze({
+function kn(te) {
+  return Ge({
     setup() {
-      return () => Be(en, { client: J });
+      return () => He(_n, { client: te });
     }
   });
 }
 export {
-  ln as mount
+  kn as mount
 };

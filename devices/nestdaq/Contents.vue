@@ -19,6 +19,8 @@ const linkDraft = ref({ from_service: '', from_channel: '', to_service: '', to_c
 const commentDraft = ref('');
 const hookDrafts = ref({});
 const hookNames = { pre_start: '開始前 (pre-start)', post_start: '開始後 (post-start)', pre_stop: '停止前 (pre-stop)', post_stop: '停止後 (post-stop)' };
+const snapshotDraft = ref(null);
+const snapshotContent = ref('');
 const jobNames = { start_run: 'ラン開始', stop_run: 'ラン停止', run_hook: 'スクリプト実行' };
 let unsubscribe;
 
@@ -157,6 +159,27 @@ function setHook(name, command) {
 function runHook(name) {
   if (!confirm(`${hookNames[name]} のスクリプトを今すぐ実行しますか？`)) return;
   run('run_hook', { name }, () => '実行を受け付けました。結果は下の操作記録に出ます。');
+}
+
+function editSnapshots() {
+  snapshotDraft.value = { devices: (data.value.snapshot_devices ?? []).join(', '), dir: data.value.snapshot_dir ?? '',
+    stages: [...(data.value.snapshot_stages ?? [])] };
+}
+
+async function saveSnapshots() {
+  const draft = snapshotDraft.value;
+  const result = await run('configure', { snapshot_devices: draft.devices.split(',').map(item => item.trim()).filter(Boolean),
+    snapshot_dir: draft.dir.trim(), snapshot_stages: draft.stages }, () => 'スケーラー記録の設定を保存しました。');
+  if (result) snapshotDraft.value = null;
+}
+
+async function showSnapshot(entry) {
+  const parameters = { limit: 50 };
+  const number = Number(entry.run_number);
+  if (entry.run_number !== '' && entry.run_number !== null && Number.isInteger(number)) parameters.run_number = number;
+  const result = await run('list_snapshots', parameters, () => '');
+  const found = result?.snapshots.find(item => item.id === entry.id);
+  snapshotContent.value = found ? JSON.stringify(found.content, null, 1) : '見つかりません';
 }
 
 function openSettings() {
@@ -393,6 +416,40 @@ onUnmounted(() => unsubscribe?.());
             </tr>
           </tbody>
         </table>
+      </details>
+    </section>
+
+    <section aria-label="開始・停止時のスケーラー記録">
+      <details>
+        <summary>開始・停止時のスケーラー記録（{{ data.snapshot_devices?.length ? data.snapshot_devices.join(', ') : '未設定' }}）</summary>
+        <p>設定したデバイス（AMANEQ など）のスケーラーを、各段階で読み直して記録します。旧 metis_fastapi の /scaler/read/data と同じ形式で、ノードの記録に残し、保存先を指定すれば
+          scaler.txt.run&lt;番号&gt;.&lt;段階&gt;.&lt;日時&gt; のファイルにも書きます。記録に失敗しても開始・停止は続けます。</p>
+        <p>段階: {{ (data.snapshot_stages ?? []).join(', ') || 'なし' }} · 保存先: {{ data.snapshot_dir || '（ファイルは書かない）' }}</p>
+        <div class="nestdaq-row">
+          <button type="button" :disabled="!online || busy" @click="editSnapshots">設定を変更</button>
+          <button type="button" :disabled="!connected || busy || !data.snapshot_devices?.length" @click="run('take_snapshot', {}, r => r.error || '記録しました。')">今すぐ記録</button>
+        </div>
+        <form v-if="snapshotDraft" @submit.prevent="saveSnapshots">
+          <label>デバイス ID（カンマ区切り） <input v-model="snapshotDraft.devices" size="40" placeholder="Akeno:amaneq"></label><br>
+          <label>ファイルの保存先 <input v-model="snapshotDraft.dir" size="40" placeholder="/home/polarize/data/scrdata"></label><br>
+          <span>段階:</span>
+          <label v-for="(label, name) in hookNames" :key="name" style="margin-right:.6rem">
+            <input v-model="snapshotDraft.stages" type="checkbox" :value="name"> {{ label }}</label>
+          <div class="nestdaq-row"><button type="submit" :disabled="busy">保存</button>
+            <button type="button" @click="snapshotDraft = null">取り消し</button></div>
+        </form>
+        <table v-if="data.recent_snapshots?.length">
+          <thead><tr><th>時刻</th><th>ラン</th><th>段階</th><th>結果</th><th>ファイル</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="entry in data.recent_snapshots" :key="entry.id">
+              <td>{{ time(entry.at) }}</td><td>{{ entry.run_number }}</td><td>{{ entry.stage }}</td>
+              <td style="white-space:normal">{{ entry.status === 0 ? 'OK' : entry.message }}</td>
+              <td style="white-space:normal"><code>{{ entry.file }}</code></td>
+              <td><button type="button" :disabled="busy" @click="showSnapshot(entry)">内容</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <pre v-if="snapshotContent" style="max-height:16rem;overflow:auto;font-size:.8rem">{{ snapshotContent }}</pre>
       </details>
     </section>
 

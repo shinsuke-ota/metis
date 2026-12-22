@@ -41,6 +41,30 @@
           "stop_to_idle": {
             "type": "boolean",
             "description": "停止時に STOP の後 RESET TASK・RESET DEVICE まで進めて IDLE にする（旧 metis_vue と同じ）"
+          },
+          "snapshot_devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "開始・停止時にスケーラーを記録するデバイス ID（read_scalers 操作を持つもの、例 Akeno:amaneq）"
+          },
+          "snapshot_dir": {
+            "type": "string",
+            "description": "記録ファイル scaler.txt.run<番号>.<段階>.<日時> の保存先（このノードのホストの絶対パス。空欄ならファイルは書かない）"
+          },
+          "snapshot_stages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "pre_start",
+                "post_start",
+                "pre_stop",
+                "post_stop"
+              ]
+            },
+            "description": "記録する段階"
           }
         },
         "required": []
@@ -175,6 +199,42 @@
         "required": [
           "name"
         ]
+      }
+    },
+    "take_snapshot": {
+      "description": "設定したデバイスのスケーラーを今すぐ記録",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "pre_start",
+              "post_start",
+              "pre_stop",
+              "post_stop"
+            ]
+          }
+        },
+        "required": []
+      }
+    },
+    "list_snapshots": {
+      "description": "スケーラー記録を新しい順に取得（旧 /scaler/read/data と同じ形式の content 付き）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "run_number": {
+            "type": "integer"
+          }
+        },
+        "required": []
       }
     },
     "change_state": {
