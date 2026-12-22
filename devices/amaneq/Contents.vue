@@ -76,6 +76,7 @@ async function request(operation, parameters) {
       scalerInterval.value = null;
     }
     if (operation === 'read_sync') sync.value = result.report;
+    if (operation === 'set_hbf_state') data.value = {...data.value, hbf_state: result.hbf_state};
     if (Array.isArray(result.masked_channels)) {
       data.value = {...data.value, masked_channels: result.masked_channels};
       if (operation === 'apply_mask') {
@@ -263,6 +264,12 @@ onUnmounted(() => stop?.());
     </section>
 
     <section v-else-if="tab === 'Synchronization'">
+      <h3>Heartbeat frame</h3>
+      <p>状態 <b>{{ data.hbf_state == null ? '未取得' : data.hbf_state ? 'ON（DAQ running）' : 'OFF（idle）' }}</b>
+        <button type="button" :disabled="busy || !data.connected || !data.host" @click="request('set_hbf_state', {on: true})">ON</button>
+        <button type="button" :disabled="busy || !data.connected || !data.host" @click="request('set_hbf_state', {on: false})">OFF</button>
+      </p>
+      <p class="amaneq-mask-note">クロック網の root（MikumariClock-Root など）で切り替えると下流に伝わります。スタンドアロンのボードは常に ON です。</p>
       <h3>MIKUMARI リンク</h3>
       <button type="button" :disabled="busy || !online" @click="request('read_sync')">同期状態を読み出す</button>
       <pre v-if="sync" style="white-space:pre-wrap">{{ sync }}</pre>

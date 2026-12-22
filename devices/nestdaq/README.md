@@ -39,7 +39,23 @@
 - スクリプトは NestDAQ プラグインを担当するノードのホストで実行します。実行ファイルは絶対パスで、そのノードの設定（`/setup` の「プログラムを実行できるディレクトリ」、または環境変数 `METIS_PROCESS_ALLOWED_DIRS`）に挙げたディレクトリの中にあるものに限ります（設定時と実行時の両方で確かめます）。引数は続けて書けますが、シェルは通しません。パイプなどが必要ならスクリプトの中に書いてください。
 - 環境変数 `METIS_HOOK`、`METIS_RUN_NUMBER`、`METIS_SERVICES`、`NESTDAQ_REGISTRY_URL`、`NESTDAQ_METRICS_URL` を渡します。出力と終了コードは操作ログに残ります。
 - pre-start が失敗（0 以外で終了、制限時間超過）すると、状態遷移コマンドを送らずに開始を中止します。post-start、pre-stop、post-stop の失敗は報告して続けます（停止を止めないため）。
-- 一定時間ごとにランを切り替える auto run change はまだ移植していません。
+- auto run は METIS 側の設定です。旧版の run_info:auto_run_change_* キーやブラウザタブの「制御権」は使いません。
+
+## auto run（一定時間ごとのラン切り替え）
+
+`configure {"auto_run_enabled": true, "auto_run_seconds": 3600}` で有効にします（間隔は 60 秒〜7 日）。画面ではラン制御の「auto run」の行から操作します。
+
+- すべてのプロセスが RUNNING で、`run_info:run_start_unix_time` から間隔以上たつと、ジョブ `auto_run_change` が「停止（番号 +1）→ 開始」を実行します。停止・開始の手順、スクリプト、スケーラー記録、heartbeat frame の切り替えは手動の場合と同じです。
+- 切り替えが失敗したら auto run は自動で無効になり、再試行しません。結果はジョブ欄と操作記録に出ます。
+- 手動でランを止めると、RUNNING でなくなるので切り替えは起きません。有効のまま次にランを開始すれば、そこから数え直します。
+
+## heartbeat frame の ON/OFF
+
+`configure {"hbf_devices": ["RCNP:clockroot"]}` に AMANEQ プラグインのデバイス（通常はクロック網の root、MikumariClock-Root）を指定すると、ラン開始では RUN で全プロセスが RUNNING になった後に ON、停止では STOP の前に OFF にします。AMANEQ ガイドの「先に TCP 接続、後からフレーム状態をアクティブに／止めるときは先にフレームを idle に」という順序に合わせています。
+
+- 各デバイスには `set_hbf_state {"on": true|false}` を送ります（hul-common-lib の `set_hbfstate` と同じ、MIKUMARI Utility の 0x00B0'0000 への書き込みと読み戻し）。
+- 開始時に ON にできなければ、プロセスは RUNNING のままジョブを失敗とし、`daq_error_status` を `hbf_error` にします。停止時に OFF にできなくても STOP は送ります。
+- 対象は NestDAQ プラグインのノードから見て下流（子孫）にあるデバイスです。
 
 ## 開始・停止時のスケーラー記録（scrdump.sh の置き換え）
 

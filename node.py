@@ -245,13 +245,20 @@ class Node:
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
 
     def bind_plugin_services(self, devices):
-        for device in devices.values():
+        plugins = registrations(self.config)
+        for instance, device in devices.items():
             bind = getattr(device, "bind_monitor_history", None)
             if callable(bind):
                 bind(lambda: self.monitor_history)
             bind_request = getattr(device, "bind_device_request", None)
             if callable(bind_request):
                 bind_request(self.request)
+            # A plugin that changes its own settings outside an operation (e.g. after a failed
+            # background job) saves them through this, the same way operations are saved.
+            bind_saver = getattr(device, "bind_settings_saver", None)
+            if callable(bind_saver) and instance in plugins:
+                key = settings_key(plugins[instance], instance)
+                bind_saver(lambda device=device, key=key: save_config({key: json.dumps(device.settings())}))
 
     def published(self, device_id):
         instance = device_id.removeprefix(self.node_id + ":")

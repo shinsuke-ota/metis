@@ -40,6 +40,15 @@ HOOKS = ("pre_start", "post_start", "pre_stop", "post_stop")
 HOOK_OUTPUT = 2000  # characters of output kept in the log
 
 
+def device_list(value, label):
+    """Validate a list of METIS device IDs ("node:instance") and drop duplicates."""
+    if (not isinstance(value, list) or len(value) > 20
+            or not all(isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{1,100}", item)
+                       for item in value)):
+        raise ValueError(f"{label} は \"ノード ID:インスタンス ID\" の一覧です")
+    return list(dict.fromkeys(value))
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
@@ -65,7 +74,15 @@ class NestDAQDevice(BaseDevice):
         self.snapshot_devices = []  # METIS device IDs offering read_scalers, e.g. "Akeno:amaneq"
         self.snapshot_dir = ""
         self.snapshot_stages = list(HOOKS)
+        # Boards whose heartbeat frame state follows the run: on after RUN, off before STOP
+        # (TCP links first, frames second, as the AMANEQ guide requires). Usually the clock root.
+        self.hbf_devices = []
+        # Auto run change: once every process has been RUNNING for auto_run_seconds, stop the run
+        # and start the next one, like run_info:auto_run_change_* in the earlier controller.
+        self.auto_run_enabled = False
+        self.auto_run_seconds = 3600
         self.device_request = None
+        self.settings_saver = None
         self.recent_snapshots = []
         self.registry = None
         self.metrics_client = None
@@ -93,7 +110,9 @@ class NestDAQDevice(BaseDevice):
                 "separator": self.separator, "step_timeout": self.step_timeout,
                 "auto_increment": self.auto_increment, "hook_timeout": self.hook_timeout,
                 "stop_to_idle": self.stop_to_idle, "snapshot_devices": self.snapshot_devices,
-                "snapshot_dir": self.snapshot_dir, "snapshot_stages": self.snapshot_stages}
+                "snapshot_dir": self.snapshot_dir, "snapshot_stages": self.snapshot_stages,
+                "hbf_devices": self.hbf_devices, "auto_run_enabled": self.auto_run_enabled,
+                "auto_run_seconds": self.auto_run_seconds}
 
     def restore_settings(self, settings):
         self.registry_url = settings.get("registry_url", self.registry_url)
@@ -106,6 +125,9 @@ class NestDAQDevice(BaseDevice):
         self.snapshot_devices = list(settings.get("snapshot_devices", self.snapshot_devices))
         self.snapshot_dir = settings.get("snapshot_dir", self.snapshot_dir)
         self.snapshot_stages = list(settings.get("snapshot_stages", self.snapshot_stages))
+        self.hbf_devices = list(settings.get("hbf_devices", self.hbf_devices))
+        self.auto_run_enabled = bool(settings.get("auto_run_enabled", self.auto_run_enabled))
+        self.auto_run_seconds = int(settings.get("auto_run_seconds", self.auto_run_seconds))
         try:
             self.recent_snapshots = snapshots.query(10, with_content=False)
         except (sqlite3.Error, OSError, ValueError):
@@ -113,6 +135,9 @@ class NestDAQDevice(BaseDevice):
 
     def bind_device_request(self, request):
         self.device_request = request
+
+    def bind_settings_saver(self, saver):
+        self.settings_saver = saver
 
     def observe(self, catalog, own_id):
         self.device_id = own_id
@@ -163,6 +188,7 @@ class NestDAQDevice(BaseDevice):
             if self.ticks % TOPOLOGY_EVERY == 1 or not self.online:
                 self.topology = await asyncio.wait_for(model.read_topology(client, self.separator), POLL_TIMEOUT)
             self.online, self.error = True, ""
+            self.check_auto_run()
         except (RedisError, OSError, ConnectionError, asyncio.TimeoutError) as exc:
             self.online, self.error = False, f"Redis に接続できません: {exc or type(exc).__name__}"
             self.instances = {}
@@ -178,6 +204,42 @@ class NestDAQDevice(BaseDevice):
             self.metrics_error = ""
         except (RedisError, OSError, asyncio.TimeoutError) as exc:
             self.metrics, self.metrics_error = {}, f"メトリクスを読めません: {exc or type(exc).__name__}"
+
+    def auto_run_due(self):
+        """Seconds the current run has been going when an auto run change is due, else None."""
+        if not (self.auto_run_enabled and self.online and self.instances) or self.job_running():
+            return None
+        if any(item["state"] != "RUNNING" for item in self.instances.values()):
+            return None
+        try:
+            started = int(self.run_info["run_start_unix_time"] or 0)
+        except ValueError:
+            return None
+        elapsed = time.time() - started
+        return elapsed if started > 0 and elapsed >= self.auto_run_seconds else None
+
+    def check_auto_run(self):
+        elapsed = self.auto_run_due()
+        if elapsed is not None:
+            self.start_job("auto_run_change", self.run_change(elapsed), dict(self.instances))
+
+    async def run_change(self, elapsed):
+        """Stop the run and start the next one. A failure turns auto run off: it is never retried."""
+        try:
+            await self.note("auto_run", f"{elapsed:.0f} 秒経過したためランを切り替えます")
+            stopped = await self.run_stop(("all",), True)
+            started = await self.run_start(None, ("all",))
+            return f"{stopped} → {started}"
+        except BaseException:
+            self.auto_run_enabled = False
+            self.save_settings()
+            raise
+
+    def save_settings(self):
+        """Persist settings changed by the plugin itself (operations are saved by the node)."""
+        if self.settings_saver is not None:
+            with suppress(sqlite3.Error, OSError):
+                self.settings_saver()
 
     # ----- log of what the plugin itself did -----
 
@@ -234,11 +296,8 @@ class NestDAQDevice(BaseDevice):
         stop_to_idle = parameters.get("stop_to_idle", self.stop_to_idle)
         if not isinstance(stop_to_idle, bool):
             raise ValueError("stop_to_idle は true/false です")
-        snapshot_devices = parameters.get("snapshot_devices", self.snapshot_devices)
-        if (not isinstance(snapshot_devices, list) or len(snapshot_devices) > 20
-                or not all(isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{1,100}", item)
-                           for item in snapshot_devices)):
-            raise ValueError("snapshot_devices は \"ノード ID:インスタンス ID\" の一覧です")
+        snapshot_devices = device_list(parameters.get("snapshot_devices", self.snapshot_devices), "snapshot_devices")
+        hbf_devices = device_list(parameters.get("hbf_devices", self.hbf_devices), "hbf_devices")
         snapshot_dir = parameters.get("snapshot_dir", self.snapshot_dir)
         if not isinstance(snapshot_dir, str) or "\0" in snapshot_dir:
             raise ValueError("snapshot_dir は文字列です")
@@ -248,13 +307,26 @@ class NestDAQDevice(BaseDevice):
         snapshot_stages = parameters.get("snapshot_stages", self.snapshot_stages)
         if not isinstance(snapshot_stages, list) or not set(snapshot_stages) <= set(HOOKS):
             raise ValueError("snapshot_stages は " + ", ".join(HOOKS) + " の一覧です")
+        auto_run_enabled = parameters.get("auto_run_enabled", self.auto_run_enabled)
+        if not isinstance(auto_run_enabled, bool):
+            raise ValueError("auto_run_enabled は true/false です")
+        auto_run_seconds = parameters.get("auto_run_seconds", self.auto_run_seconds)
+        if type(auto_run_seconds) is not int or not 60 <= auto_run_seconds <= 7 * 86400:
+            raise ValueError("auto_run_seconds は 60〜604800 秒の整数です")
         if self.job_running():
-            raise ValueError("実行中のジョブがあるため接続先を変更できません")
+            raise ValueError("実行中のジョブがあるため設定を変更できません")
+        if set(parameters) <= {"auto_run_enabled", "auto_run_seconds"}:
+            # Turning auto run on or off keeps the Redis connections and the monitored state.
+            self.auto_run_enabled, self.auto_run_seconds = auto_run_enabled, auto_run_seconds
+            await self.note("auto_run", f"{'有効' if auto_run_enabled else '無効'}、{auto_run_seconds} 秒ごと",
+                            parameters={"enabled": auto_run_enabled, "seconds": auto_run_seconds})
+            return self.settings()
         await self.drop_clients()
         self.registry_url, self.metrics_url = registry_url.strip(), metrics_url.strip()
         self.separator, self.step_timeout, self.auto_increment = separator, float(step_timeout), auto_increment
         self.hook_timeout, self.stop_to_idle = float(hook_timeout), stop_to_idle
-        self.snapshot_devices = list(dict.fromkeys(snapshot_devices))
+        self.snapshot_devices, self.hbf_devices = snapshot_devices, hbf_devices
+        self.auto_run_enabled, self.auto_run_seconds = auto_run_enabled, auto_run_seconds
         self.snapshot_dir, self.snapshot_stages = snapshot_dir, [stage for stage in HOOKS if stage in snapshot_stages]
         self.online, self.instances, self.metrics = False, {}, {}
         self.ticks = 0
@@ -522,6 +594,26 @@ class NestDAQDevice(BaseDevice):
                         outcome="failed" if error else "ok", parameters={"stage": stage})
         return f"{stage} のスケーラー記録: {error}" if error else ""
 
+    async def set_hbf(self, on):
+        """Switch heartbeat frames of the configured boards; returns an error text or ''."""
+        if not self.hbf_devices:
+            return ""
+        label = "ON" if on else "OFF"
+        if self.job_running():
+            self.job["step"] = f"heartbeat frame {label}"
+        errors = []
+        for device_id in self.hbf_devices:
+            try:
+                if self.device_request is None:
+                    raise ConnectionError("ノードの操作経路がありません")
+                await self.device_request(device_id, "set_hbf_state", {"on": on}, 10)
+            except Exception as exc:  # report and go on; never retried
+                errors.append(f"{device_id}: {exc or type(exc).__name__}")
+        error = "; ".join(errors)
+        await self.note("hbf", f"{label} " + ", ".join(self.hbf_devices) + (f"（{error}）" if error else ""),
+                        outcome="failed" if error else "ok", parameters={"on": on})
+        return f"heartbeat frame {label}: {error}" if error else ""
+
     async def op_take_snapshot(self, parameters):
         stage = parameters.get("stage", "manual")
         if stage not in (*HOOKS, "manual"):
@@ -604,6 +696,10 @@ class NestDAQDevice(BaseDevice):
         await self.publish("RUN", services)
         await self.wait_for(services, ("RUNNING",), "RUNNING")
         self.run_info = await model.read_run_info(client)
+        # Frames go on only once every process has its links up, so the run starts on a frame boundary.
+        error = await self.set_hbf(True)
+        if error:
+            raise JobFailed(f"ラン {run_number} は RUNNING ですが、{error}", code="hbf_error")
         message = f"ラン {run_number} を開始しました"
         warnings += [error for error in [await self.take_snapshot("post_start", run_number),
                                          await self.run_hook("post_start", run_number, services)] if error]
@@ -614,7 +710,8 @@ class NestDAQDevice(BaseDevice):
         latest = await client.get("run_info:latest_run_number")
         # A failing pre-stop must not keep the run going: it is reported, and STOP is sent anyway.
         warnings = [error for error in [await self.take_snapshot("pre_stop", latest),
-                                        await self.run_hook("pre_stop", latest, services)] if error]
+                                        await self.run_hook("pre_stop", latest, services),
+                                        await self.set_hbf(False)] if error]
         self.job["step"] = "STOP"
         await self.publish("STOP", services)
         await self.wait_for(services, [state for state in model.STATES if state != "RUNNING"], "停止")
@@ -657,6 +754,8 @@ class NestDAQDevice(BaseDevice):
             "run_start_unix_time": self.run_info["run_start_unix_time"],
             "snapshot_devices": self.snapshot_devices, "snapshot_dir": self.snapshot_dir,
             "snapshot_stages": self.snapshot_stages, "recent_snapshots": self.recent_snapshots,
+            "hbf_devices": self.hbf_devices, "auto_run_enabled": self.auto_run_enabled,
+            "auto_run_seconds": self.auto_run_seconds,
             "allowed_dirs": [str(path) for path in allowed_dirs()],
             "summary": model.summarise(self.instances) if self.online else None,
             "run_number": self.run_info["run_number"], "latest_run_number": self.run_info["latest_run_number"],

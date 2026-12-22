@@ -21,7 +21,11 @@ def test_amaneq_read_scalers_uses_the_metis_fastapi_layout(monkeypatch):
         return next(samples)
 
     monkeypatch.setattr(driver, "get_version", get_version)
+    async def read_hbf_state(host):
+        return True
+
     monkeypatch.setattr(driver, "read_scaler", read_scaler)
+    monkeypatch.setattr(driver, "read_hbf_state", read_hbf_state)
     device = amaneq_plugin.create_device()
     device.restore_settings({"host": "192.168.2.169", "mezzanine": "both"})
 
@@ -88,3 +92,73 @@ def test_snapshot_settings_are_validated(tmp_path, monkeypatch):
             asyncio.run(device.op_configure(bad))
     assert snapshots.file_name(None, "manual", __import__("datetime").datetime(2026, 1, 2, 3, 4, 5)) == \
         "scaler.txt.rununknown.manual.20260102_030405"
+
+
+def test_amaneq_heartbeat_frame_state(monkeypatch):
+    register = {"value": 0}
+
+    async def get_version(host):
+        return 0xF000, "1.0"  # MikumariClock-Root: no scalers, but frames are switched here
+
+    async def set_hbf_state(host, on):
+        register["value"] = int(on)
+        return on
+
+    async def read_hbf_state(host):
+        return bool(register["value"])
+
+    monkeypatch.setattr(driver, "get_version", get_version)
+    monkeypatch.setattr(driver, "set_hbf_state", set_hbf_state)
+    monkeypatch.setattr(driver, "read_hbf_state", read_hbf_state)
+    device = amaneq_plugin.create_device()
+    device.restore_settings({"host": "192.168.10.16", "mezzanine": "up"})
+    asyncio.run(device.poll())
+    assert device.monitors()["amaneq"]["firmware"] == "MikumariClock-Root"
+    assert device.monitors()["amaneq"]["hbf_state"] is False and device.status() == "healthy"
+    assert asyncio.run(device.operate("set_hbf_state", {"on": True})) == {"hbf_state": True, "host": "192.168.10.16"}
+    assert register["value"] == 1 and device.monitors()["amaneq"]["hbf_state"] is True
+    with pytest.raises(ValueError):
+        asyncio.run(device.operate("set_hbf_state", {"on": 1}))
+
+
+def test_amaneq_driver_writes_kaddrhbfstate(monkeypatch):
+    writes, reads = [], iter([1, 0])
+
+    class Board:
+        async def write_register(self, address, value, width=1):
+            writes.append((address, value))
+
+        async def read_register(self, address, width=1):
+            return next(reads)
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def connect(host):
+        yield Board()
+
+    monkeypatch.setattr(driver, "connect", connect)
+    assert asyncio.run(driver.set_hbf_state("h", True)) is True
+    with pytest.raises(ConnectionError):
+        asyncio.run(driver.set_hbf_state("h", True))  # read back 0
+    assert writes == [(0x00B00000, 1), (0x00B00000, 1)]
+
+
+def test_nestdaq_switches_heartbeat_frames_through_the_node(tmp_path, monkeypatch):
+    monkeypatch.setenv("NODE_DB", str(tmp_path / "node.sqlite3"))
+    device = nestdaq_plugin.create_device()
+    calls = []
+
+    async def request(device_id, operation, parameters, timeout=None):
+        calls.append((device_id, operation, parameters))
+        return {"hbf_state": parameters["on"]}
+
+    device.bind_device_request(request)
+
+    async def scenario():
+        await device.op_configure({"hbf_devices": ["RCNP:clockroot", "RCNP:clockroot"]})
+        assert device.hbf_devices == ["RCNP:clockroot"]
+        assert await device.set_hbf(True) == "" and await device.set_hbf(False) == ""
+    asyncio.run(scenario())
+    assert calls == [("RCNP:clockroot", "set_hbf_state", {"on": True}),
+                     ("RCNP:clockroot", "set_hbf_state", {"on": False})]

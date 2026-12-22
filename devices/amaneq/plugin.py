@@ -23,6 +23,7 @@ class AmaneqDevice(BaseDevice):
         self.previous = {}
         self.read_times = {}
         self.error = ""
+        self.hbf_state = None
         self.job = None
         self.poll_task = None
         self.job_task = None
@@ -43,7 +44,7 @@ class AmaneqDevice(BaseDevice):
     def slots(self):
         if self.firmware == driver.HRTDC:
             return ["up", "low"] if self.mezzanine == "both" else [self.mezzanine]
-        return ["main"] if self.firmware in driver.FIRMWARE else []
+        return ["main"] if self.firmware in driver.TDC_FIRMWARE else []
 
     def tick(self):
         if (self.host and not self.busy() and (self.poll_task is None or self.poll_task.done())
@@ -99,12 +100,14 @@ class AmaneqDevice(BaseDevice):
                 readings[slot] = (previous, sample, self.read_times.get(slot), read_at)
                 self.read_times[slot] = read_at
             self.previous, self.channels, self.scaler_frames = samples, channels, frames
+            self.hbf_state = await driver.read_hbf_state(self.host)
             self.error = ""
             return readings
         except ConnectionError as exc:
             self.previous.clear()
             self.channels = []
             self.scaler_frames = {}
+            self.hbf_state = None
             self.error = str(exc)
             raise
 
@@ -165,6 +168,7 @@ class AmaneqDevice(BaseDevice):
                 self.previous.clear()
                 self.read_times.clear()
                 self.channels, self.firmware, self.version, self.mask = [], None, None, None
+                self.hbf_state = None
                 self.error, self.job = "", None
                 return self.settings()
 
@@ -185,9 +189,21 @@ class AmaneqDevice(BaseDevice):
                 return {"header": {"status": 0, "message": f"success for {self.host}"},
                         "payload": self.legacy_scaler_payload(readings)}
 
+            if name == "set_hbf_state" and set(parameters) == {"on"}:
+                if type(parameters["on"]) is not bool:
+                    raise ValueError("on は true/false です")
+                if not self.host:
+                    raise ValueError("先に接続先を設定してください")
+                try:
+                    self.hbf_state = await driver.set_hbf_state(self.host, parameters["on"])
+                except ConnectionError:
+                    self.hbf_state = None
+                    raise
+                return {"hbf_state": self.hbf_state, "host": self.host}
+
             if name == "read_sync" and not parameters:
-                if not self.slots():
-                    raise ValueError("応答している TDC を指定してください")
+                if self.firmware not in driver.FIRMWARE or self.error:
+                    raise ValueError("応答している AMANEQ を指定してください")
                 return {"report": await driver.show_mikumari(self.host)}
 
             if (name == "read_mask" and not parameters) or (
@@ -235,14 +251,15 @@ class AmaneqDevice(BaseDevice):
         return {"amaneq": {**self.settings(), "firmware": driver.FIRMWARE.get(self.firmware),
                            "firmware_id": self.firmware, "version": self.version,
                            "online": self.firmware is not None and not self.error, "error": self.error,
-                           "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job}}
+                           "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job,
+                           "hbf_state": self.hbf_state}}
 
     def status(self):
         if self.firmware is None or self.error:
             return DeviceStatus.UNKNOWN
         if self.busy() or self.job and self.job["state"] == "failed":
             return DeviceStatus.WARNING
-        return DeviceStatus.HEALTHY if self.slots() else DeviceStatus.UNDEFINED
+        return DeviceStatus.HEALTHY if self.firmware in driver.FIRMWARE else DeviceStatus.UNDEFINED
 
 
 def create_device():

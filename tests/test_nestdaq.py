@@ -242,3 +242,50 @@ def test_pre_and_post_scripts(daq, fake, hooks, redis_url):
     log = http("GET", daq.url + "/api/operation-log?limit=200")[1]
     hook_entries = [entry for entry in log if entry["operation"] == "hook"]
     assert hook_entries[0]["outcome"] == "failed" and "broken" in hook_entries[0]["detail"]
+
+
+def redis_cli(redis_url, *args):
+    port = redis_url.rsplit(":", 1)[1]
+    return subprocess.run(["redis-cli", "-p", port, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_auto_run_change_and_heartbeat_frames(daq, fake, redis_url, tmp_path):
+    fake("Sampler=1", "Sink=1")
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}, "Sink": {"IDLE": 1}})
+    assert operate(daq, "configure", auto_run_seconds=10)[0] == 400  # at least a minute
+    assert operate(daq, "start_run", run_number=100)[0] == 200
+    wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded")
+    assert operate(daq, "configure", auto_run_enabled=True, auto_run_seconds=60)[0] == 200
+    time.sleep(1)
+    assert monitor(daq)["job"]["operation"] == "start_run"  # not due yet
+
+    # Pretend the run started two minutes ago: the plugin stops it and starts the next one.
+    redis_cli(redis_url, "set", "run_info:run_start_unix_time", str(int(time.time()) - 120))
+    wait_for(lambda: monitor(daq)["job"]["operation"] == "auto_run_change"
+             and monitor(daq)["job"]["status"] == "succeeded", timeout=30)
+    value = monitor(daq)
+    assert value["latest_run_number"] == 101 and value["summary"] == "RUNNING" and value["auto_run_enabled"]
+    assert int(value["run_start_unix_time"]) > time.time() - 30
+
+    # A heartbeat-frame board that cannot be reached fails the change; auto run turns itself off.
+    assert operate(daq, "configure", hbf_devices=["X:clockroot"])[0] == 200
+    redis_cli(redis_url, "set", "run_info:run_start_unix_time", str(int(time.time()) - 120))
+    wait_for(lambda: monitor(daq)["job"]["status"] == "failed", timeout=30)
+    value = monitor(daq)
+    assert value["job"]["operation"] == "auto_run_change" and "heartbeat frame ON: X:clockroot" in value["job"]["message"]
+    assert value["summary"] == "RUNNING"
+    wait_for(lambda: monitor(daq)["daq_error_status"] == "hbf_error")
+    assert value["auto_run_enabled"] is False
+    time.sleep(1.5)
+    assert monitor(daq)["job"]["status"] == "failed"  # never retried
+    log = http("GET", daq.url + "/api/operation-log?limit=300")[1]
+    hbf = [entry["detail"] for entry in log if entry["operation"] == "hbf"]
+    assert hbf[0].startswith("ON X:clockroot") and hbf[1].startswith("OFF X:clockroot")
+    # The node saved the setting the plugin changed itself.
+    daq.stop()
+    again = NodeProcess(tmp_path, "N")
+    try:
+        value = wait_for(lambda: monitor(again))
+        assert value["auto_run_enabled"] is False and value["hbf_devices"] == ["X:clockroot"]
+    finally:
+        again.stop()

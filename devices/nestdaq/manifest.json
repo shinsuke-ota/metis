@@ -22,6 +22,21 @@
             "minLength": 1,
             "maxLength": 3
           },
+          "hbf_devices": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "ラン開始（RUN の後）に heartbeat frame を ON、停止（STOP の前）に OFF にする AMANEQ（\"ノード ID:インスタンス ID\"、通常はクロック網の root）"
+          },
+          "auto_run_enabled": {
+            "type": "boolean",
+            "description": "auto run（一定時間ごとにランを自動で切り替える）を有効にする"
+          },
+          "auto_run_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 604800,
+            "description": "auto run でランを切り替える間隔（秒）"
+          },
           "step_timeout": {
             "type": "number",
             "minimum": 1,

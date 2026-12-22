@@ -21,8 +21,12 @@ const hookDrafts = ref({});
 const hookNames = { pre_start: '開始前 (pre-start)', post_start: '開始後 (post-start)', pre_stop: '停止前 (pre-stop)', post_stop: '停止後 (post-stop)' };
 const snapshotDraft = ref(null);
 const snapshotContent = ref('');
-const jobNames = { start_run: 'ラン開始', stop_run: 'ラン停止', run_hook: 'スクリプト実行' };
+const jobNames = { start_run: 'ラン開始', stop_run: 'ラン停止', run_hook: 'スクリプト実行', auto_run_change: 'auto run（ラン切り替え）' };
+const autoRunMinutes = ref('');
+const hbfDraft = ref(null);
+const nowSec = ref(Date.now() / 1000);
 let unsubscribe;
+let clock;
 
 function blankEndpoint() {
   return { service: '', channel: '', type: 'push', method: 'bind', address: '', transport: '', extra: '' };
@@ -40,6 +44,27 @@ const serviceNames = computed(() => {
   for (const l of topology.value.links) { names.add(l.from_service); names.add(l.to_service); }
   return [...names].sort();
 });
+const runElapsed = computed(() => {
+  const started = Number(data.value.run_start_unix_time);
+  return anyRunning.value && started > 0 ? Math.max(0, Math.floor(nowSec.value - started)) : null;
+});
+function duration(seconds) {
+  if (seconds == null) return '–';
+  const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = seconds % 60;
+  return [h && `${h}時間`, m && `${m}分`, (s || !(h || m)) && `${s}秒`].filter(Boolean).join('');
+}
+function setAutoRun(enabled) {
+  const parameters = { auto_run_enabled: enabled };
+  if (autoRunMinutes.value !== '') parameters.auto_run_seconds = Math.round(Number(autoRunMinutes.value) * 60);
+  run('configure', parameters, r => r.auto_run_enabled
+    ? `auto run を有効にしました（${duration(r.auto_run_seconds)}ごと）。` : 'auto run を止めました。')
+    .then(result => { if (result) autoRunMinutes.value = ''; });
+}
+function saveHbf() {
+  run('configure', { hbf_devices: hbfDraft.value.split(',').map(item => item.trim()).filter(Boolean) },
+    () => 'heartbeat frame を切り替える機器を保存しました。')
+    .then(result => { if (result) hbfDraft.value = null; });
+}
 const instanceCount = computed(() => services.value.reduce((n, s) => n + s.instances.length, 0));
 
 function serviceState(name) {
@@ -250,8 +275,9 @@ onMounted(() => {
     connected.value = Boolean(payload.connected);
     if ('online' in payload) data.value = payload;
   });
+  clock = setInterval(() => { nowSec.value = Date.now() / 1000; }, 1000);
 });
-onUnmounted(() => unsubscribe?.());
+onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
 </script>
 
 <template>
@@ -289,8 +315,26 @@ onUnmounted(() => unsubscribe?.());
           <input v-model="commentDraft" size="30" maxlength="1000" placeholder="ランコメント">
           <button type="submit" :disabled="!online || busy">設定</button>
         </form>
+        <div class="nestdaq-row nestdaq-autorun" :data-enabled="data.auto_run_enabled">
+          <span>auto run: <b>{{ data.auto_run_enabled ? '有効' : '無効' }}</b>
+            · {{ duration(data.auto_run_seconds) }}ごとに切り替え
+            · 経過 {{ duration(runElapsed) }}</span>
+          <label>間隔（分） <input v-model="autoRunMinutes" type="number" min="1" max="10080" step="any" style="width:5rem"
+                                 :placeholder="String((data.auto_run_seconds ?? 3600) / 60)"></label>
+          <button type="button" :disabled="!online || busy || jobRunning" @click="setAutoRun(true)">{{ data.auto_run_enabled ? '間隔を変更' : '有効にする' }}</button>
+          <button type="button" :disabled="!online || busy || jobRunning || !data.auto_run_enabled" @click="setAutoRun(false)">止める</button>
+        </div>
+        <div class="nestdaq-row">
+          <span>heartbeat frame を切り替える AMANEQ: {{ data.hbf_devices?.length ? data.hbf_devices.join(', ') : '（なし）' }}</span>
+          <button v-if="hbfDraft === null" type="button" :disabled="!online || busy || jobRunning" @click="hbfDraft = (data.hbf_devices ?? []).join(', ')">変更</button>
+          <form v-else class="nestdaq-row" @submit.prevent="saveHbf">
+            <input v-model="hbfDraft" size="30" placeholder="RCNP:clockroot">
+            <button type="submit" :disabled="busy">保存</button>
+            <button type="button" @click="hbfDraft = null">取り消し</button>
+          </form>
+        </div>
         <p v-if="data.daq_error_status" class="nestdaq-error">エラー状態（run_info:daq_error_status）: {{ data.daq_error_status }}</p>
-        <p class="nestdaq-row">開始: pre-start → CONNECT → INIT TASK → RUN → post-start。停止: pre-stop → STOP{{ data.stop_to_idle ? ' → RESET TASK → RESET DEVICE' : '' }} → post-stop。各状態を最大 {{ data.step_timeout }} 秒待ちます。停止後に番号を 1 増やす: {{ data.auto_increment ? 'する' : 'しない' }}（接続設定で変更）。</p>
+        <p class="nestdaq-row">開始: pre-start → CONNECT → INIT TASK → RUN{{ data.hbf_devices?.length ? ' → HBF ON' : '' }} → post-start。停止: pre-stop{{ data.hbf_devices?.length ? ' → HBF OFF' : '' }} → STOP{{ data.stop_to_idle ? ' → RESET TASK → RESET DEVICE' : '' }} → post-stop。各状態を最大 {{ data.step_timeout }} 秒待ちます。停止後に番号を 1 増やす: {{ data.auto_increment ? 'する' : 'しない' }}（接続設定で変更）。</p>
         <div v-if="job" class="nestdaq-job" :data-status="job.status" role="status">
           <strong>{{ jobNames[job.operation] ?? job.operation }}</strong>:
           {{ { running: '実行中', succeeded: '完了', failed: '失敗', cancelled: '中止' }[job.status] }}
