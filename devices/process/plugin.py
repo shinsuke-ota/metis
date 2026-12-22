@@ -22,6 +22,7 @@ from pathlib import Path
 
 import operation_log
 from devices.base import BaseDevice, DeviceStatus
+from devices.programs import allowed_dirs, check_command, parse_command
 
 NAME = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
 STOP_TIMEOUT = 10.0
@@ -31,11 +32,6 @@ MAX_PROCESSES = 64
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-def allowed_dirs():
-    value = os.getenv("METIS_PROCESS_ALLOWED_DIRS", "")
-    return [Path(item).resolve() for item in value.split(os.pathsep) if item.strip()]
 
 
 def log_dir():
@@ -70,21 +66,7 @@ def validate(definition):
     name = definition.get("name")
     if not isinstance(name, str) or not NAME.fullmatch(name):
         raise ValueError("name は英数字・_・-・. の 1〜64 文字です")
-    command = definition.get("command")
-    if (not isinstance(command, list) or not command or len(command) > 100
-            or not all(isinstance(part, str) and part and "\0" not in part and len(part) < 1000 for part in command)):
-        raise ValueError(f"{name}: command は空でない文字列の配列です（例 [\"/opt/nestdaq/bin/start_device.sh\", \"Sampler\"]）")
-    roots = allowed_dirs()
-    if not roots:
-        raise ValueError("このホストでは METIS_PROCESS_ALLOWED_DIRS が設定されていないため、プロセスを登録できません")
-    executable = Path(command[0])
-    if not executable.is_absolute():
-        raise ValueError(f"{name}: 実行ファイルは絶対パスで指定してください")
-    resolved = executable.resolve()
-    if not any(resolved.is_relative_to(root) for root in roots):
-        raise ValueError(f"{name}: {resolved} は許可されたディレクトリ（{', '.join(map(str, roots))}）の外です")
-    if not resolved.is_file() or not os.access(resolved, os.X_OK):
-        raise ValueError(f"{name}: {resolved} は実行できるファイルではありません")
+    command = check_command(parse_command(definition.get("command"), name), name)
     cwd = definition.get("cwd", "")
     if not isinstance(cwd, str) or (cwd and not Path(cwd).is_absolute()):
         raise ValueError(f"{name}: cwd は絶対パスか空欄です")

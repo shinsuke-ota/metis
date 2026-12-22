@@ -47,7 +47,22 @@ def fake(redis_url):
 
 
 @pytest.fixture
-def daq(tmp_path, redis_url):
+def hooks(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    record = tmp_path / "hooks.txt"
+    script = bin_dir / "hook.sh"
+    script.write_text(f"#!/bin/sh\necho \"$METIS_HOOK $METIS_RUN_NUMBER $1\" >> {record}\necho ran $METIS_HOOK\n")
+    script.chmod(0o755)
+    failing = bin_dir / "fail.sh"
+    failing.write_text("#!/bin/sh\necho broken\nexit 2\n")
+    failing.chmod(0o755)
+    monkeypatch.setenv("METIS_PROCESS_ALLOWED_DIRS", str(bin_dir))
+    return {"script": str(script), "fail": str(failing), "record": record}
+
+
+@pytest.fixture
+def daq(tmp_path, redis_url, hooks):
     node = NodeProcess(tmp_path, "N")
     node.configure(node_id="N", device_plugin="nestdaq", device_instances=["daq"])
     status, body = operate(node, "configure", registry_url=redis_url + "/0", metrics_url=redis_url + "/1",
@@ -99,7 +114,7 @@ def test_run_start_stop_and_operation_log(daq, fake):
     status, body = operate(daq, "stop_run", operator="太郎")
     assert status == 200
     wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded")
-    assert monitor(daq)["summary"] == "READY"
+    assert monitor(daq)["summary"] == "IDLE"  # STOP → RESET TASK → RESET DEVICE, as metis_vue did
     assert wait_for(lambda: monitor(daq)["run_number"] == 43)
 
     log = http("GET", daq.url + "/api/operation-log?limit=200")[1]
@@ -110,7 +125,7 @@ def test_run_start_stop_and_operation_log(daq, fake):
     assert requests[1]["outcome"] == "rejected"
     published = [entry["parameters"]["command"] for entry in log
                  if entry["kind"] == "action" and entry["operation"] == "publish"]
-    assert published == ["STOP", "RUN", "INIT TASK", "CONNECT"]
+    assert published == ["RESET DEVICE", "RESET TASK", "STOP", "RUN", "INIT TASK", "CONNECT"]
 
 
 def test_stuck_process_fails_the_job_without_retry(daq, fake):
@@ -185,3 +200,40 @@ def test_unreachable_redis_is_reported(tmp_path):
         assert log[0]["operation"] == "start_run" and log[0]["outcome"] == "unreachable"
     finally:
         node.stop()
+
+
+def test_pre_and_post_scripts(daq, fake, hooks, redis_url):
+    fake("Sampler=1")
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}})
+    for name in ("pre_start", "post_start", "pre_stop", "post_stop"):
+        status, body = operate(daq, "set_hook", name=name, command=f"{hooks['script']} '{name} arg'")
+        assert status == 200, body
+    status, body = operate(daq, "set_hook", name="pre_start", command="/bin/echo outside")
+    assert status == 400 and "許可されたディレクトリ" in body["detail"]
+    # Stored under the keys the earlier metis_vue controller used.
+    port = redis_url.rsplit(":", 1)[1]
+    stored = subprocess.run(["redis-cli", "-p", port, "get", "run_info:pre_start_script"],
+                            capture_output=True, text=True).stdout.strip()
+    assert stored == f"{hooks['script']} 'pre_start arg'"
+    assert operate(daq, "set_run_comment", comment="beam test")[0] == 200
+
+    assert operate(daq, "start_run", run_number=7)[0] == 200
+    wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded")
+    assert operate(daq, "stop_run")[0] == 200
+    wait_for(lambda: monitor(daq)["job"]["status"] == "succeeded" and monitor(daq)["job"]["operation"] == "stop_run")
+    assert hooks["record"].read_text().splitlines() == [
+        "pre_start 7 pre_start arg", "post_start 7 post_start arg", "pre_stop 7 pre_stop arg",
+        "post_stop 7 post_stop arg"]
+    assert monitor(daq)["run_comment"] == "beam test"
+
+    # A failing pre-start stops the sequence before any state change command.
+    assert operate(daq, "set_hook", name="pre_start", command=hooks["fail"])[0] == 200
+    assert operate(daq, "start_run")[0] == 200
+    job = wait_for(lambda: (lambda job: job if job["operation"] == "start_run" and job["status"] != "running"
+                            else None)(monitor(daq)["job"]))
+    assert job["status"] == "failed" and "終了コード 2" in job["message"]
+    assert wait_for(lambda: monitor(daq)["daq_error_status"] == "script_error:run_info:pre_start_script")
+    assert counts(daq) == {"Sampler": {"IDLE": 1}}
+    log = http("GET", daq.url + "/api/operation-log?limit=200")[1]
+    hook_entries = [entry for entry in log if entry["operation"] == "hook"]
+    assert hook_entries[0]["outcome"] == "failed" and "broken" in hook_entries[0]["detail"]

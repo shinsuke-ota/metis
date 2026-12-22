@@ -4,16 +4,307 @@
   "title": "NestDAQ",
   "entry": "nestdaq.js",
   "operations": {
-    "configure": {"description": "Redis の接続先と待ち時間を設定", "parameters": {"type": "object", "properties": {"registry_url": {"type": "string", "description": "daq_service の Redis（例 redis://127.0.0.1:6379/0、tcp:// も可）"}, "metrics_url": {"type": "string", "description": "メトリクスの Redis（空欄で読まない）"}, "separator": {"type": "string", "minLength": 1, "maxLength": 3}, "step_timeout": {"type": "number", "minimum": 1, "maximum": 3600, "description": "状態遷移ごとの待ち時間（秒）"}, "auto_increment": {"type": "boolean", "description": "ラン停止後にラン番号を 1 増やす"}}, "required": []}},
-    "set_run_number": {"description": "次のラン番号（run_info:run_number）を設定", "parameters": {"type": "object", "properties": {"run_number": {"type": "integer", "minimum": 0}}, "required": ["run_number"]}},
-    "increment_run_number": {"description": "次のラン番号を 1 増やす", "parameters": {"type": "object", "properties": {}, "required": []}},
-    "start_run": {"description": "ランを開始（CONNECT→INIT TASK→RUN を順に送り各状態を待つ）。受け付けると直ちに job_id を返し、進捗は nestdaq 監視値の job に出る", "parameters": {"type": "object", "properties": {"run_number": {"type": "integer", "minimum": 0, "description": "省略時は現在の run_info:run_number"}, "services": {"type": "array", "items": {"type": "string"}, "description": "対象サービス（省略時 all）"}}, "required": []}},
-    "stop_run": {"description": "ランを停止（STOP を送り RUNNING でなくなるまで待つ）。非同期", "parameters": {"type": "object", "properties": {"services": {"type": "array", "items": {"type": "string"}}, "increment": {"type": "boolean", "description": "停止後にラン番号を 1 増やす（省略時は設定値）"}}, "required": []}},
-    "cancel_job": {"description": "実行中のラン開始・停止ジョブの待機を中止（送信済みのコマンドは取り消さない）", "parameters": {"type": "object", "properties": {}, "required": []}},
-    "change_state": {"description": "状態遷移コマンドを 1 回送る（待たない）", "parameters": {"type": "object", "properties": {"command": {"type": "string", "enum": ["CONNECT", "INIT TASK", "RUN", "STOP", "RESET TASK", "RESET DEVICE", "END"]}, "services": {"type": "array", "items": {"type": "string"}}, "instances": {"type": "array", "items": {"type": "string"}, "description": "\"サービス:インスタンス\" または all"}}, "required": ["command"]}},
-    "set_endpoint": {"description": "トポロジーのエンドポイント（daq_service:topology:endpoint:<service>:<channel>）を作成・置換", "parameters": {"type": "object", "properties": {"service": {"type": "string"}, "channel": {"type": "string"}, "options": {"type": "object", "description": "type, method は必須。ほかに address, transport, sndBufSize, rcvBufSize, sndKernelSize, linger, rateLogging, portRangeMin, portRangeMax, autoBind, numSockets, autoSubChannel, waitForPeerConnection"}}, "required": ["service", "channel", "options"]}},
-    "delete_endpoint": {"description": "エンドポイントを削除", "parameters": {"type": "object", "properties": {"service": {"type": "string"}, "channel": {"type": "string"}}, "required": ["service", "channel"]}},
-    "add_link": {"description": "リンク（daq_service:topology:link:<s1>:<c1>,<s2>:<c2>）を追加", "parameters": {"type": "object", "properties": {"from_service": {"type": "string"}, "from_channel": {"type": "string"}, "to_service": {"type": "string"}, "to_channel": {"type": "string"}}, "required": ["from_service", "from_channel", "to_service", "to_channel"]}},
-    "delete_link": {"description": "リンクを削除", "parameters": {"type": "object", "properties": {"from_service": {"type": "string"}, "from_channel": {"type": "string"}, "to_service": {"type": "string"}, "to_channel": {"type": "string"}}, "required": ["from_service", "from_channel", "to_service", "to_channel"]}}
+    "configure": {
+      "description": "Redis の接続先と待ち時間を設定",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "registry_url": {
+            "type": "string",
+            "description": "daq_service の Redis（例 redis://127.0.0.1:6379/0、tcp:// も可）"
+          },
+          "metrics_url": {
+            "type": "string",
+            "description": "メトリクスの Redis（空欄で読まない）"
+          },
+          "separator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 3
+          },
+          "step_timeout": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 3600,
+            "description": "状態遷移ごとの待ち時間（秒）"
+          },
+          "auto_increment": {
+            "type": "boolean",
+            "description": "ラン停止後にラン番号を 1 増やす"
+          },
+          "hook_timeout": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 3600,
+            "description": "pre/post スクリプトの制限時間（秒）"
+          },
+          "stop_to_idle": {
+            "type": "boolean",
+            "description": "停止時に STOP の後 RESET TASK・RESET DEVICE まで進めて IDLE にする（旧 metis_vue と同じ）"
+          }
+        },
+        "required": []
+      }
+    },
+    "set_run_number": {
+      "description": "次のラン番号（run_info:run_number）を設定",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "run_number": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "run_number"
+        ]
+      }
+    },
+    "increment_run_number": {
+      "description": "次のラン番号を 1 増やす",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    "set_run_comment": {
+      "description": "ランコメント（run_info:run_comment）を設定",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "comment"
+        ]
+      }
+    },
+    "start_run": {
+      "description": "ランを開始（pre_start スクリプト → CONNECT → INIT TASK → RUN → post_start スクリプト、各状態を待つ）。受け付けると直ちに job_id を返し、進捗は nestdaq 監視値の job に出る",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "run_number": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "省略時は現在の run_info:run_number"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "対象サービス（省略時 all）"
+          }
+        },
+        "required": []
+      }
+    },
+    "stop_run": {
+      "description": "ランを停止（pre_stop スクリプト → STOP →（stop_to_idle なら RESET TASK → RESET DEVICE）→ post_stop スクリプト）。非同期",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "increment": {
+            "type": "boolean",
+            "description": "停止後にラン番号を 1 増やす（省略時は設定値）"
+          }
+        },
+        "required": []
+      }
+    },
+    "cancel_job": {
+      "description": "実行中のラン開始・停止ジョブの待機を中止（送信済みのコマンドは取り消さない）",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    "set_hook": {
+      "description": "pre/post スクリプトのコマンドを設定（run_info:<name>_script、旧 metis_vue と共通）。空文字で解除。実行ファイルはホストの METIS_PROCESS_ALLOWED_DIRS 内に限る",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "pre_start",
+              "post_start",
+              "pre_stop",
+              "post_stop"
+            ]
+          },
+          "command": {
+            "type": "string",
+            "description": "実行ファイルの絶対パスと引数（シェルは通さない）"
+          }
+        },
+        "required": [
+          "name",
+          "command"
+        ]
+      }
+    },
+    "run_hook": {
+      "description": "pre/post スクリプトを 1 つだけ実行（非同期）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "pre_start",
+              "post_start",
+              "pre_stop",
+              "post_stop"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "change_state": {
+      "description": "状態遷移コマンドを 1 回送る（待たない）",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": [
+              "CONNECT",
+              "INIT TASK",
+              "RUN",
+              "STOP",
+              "RESET TASK",
+              "RESET DEVICE",
+              "END"
+            ]
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "instances": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "\"サービス:インスタンス\" または all"
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    },
+    "set_endpoint": {
+      "description": "トポロジーのエンドポイント（daq_service:topology:endpoint:<service>:<channel>）を作成・置換",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "options": {
+            "type": "object",
+            "description": "type, method は必須。ほかに address, transport, sndBufSize, rcvBufSize, sndKernelSize, linger, rateLogging, portRangeMin, portRangeMax, autoBind, numSockets, autoSubChannel, waitForPeerConnection"
+          }
+        },
+        "required": [
+          "service",
+          "channel",
+          "options"
+        ]
+      }
+    },
+    "delete_endpoint": {
+      "description": "エンドポイントを削除",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "channel"
+        ]
+      }
+    },
+    "add_link": {
+      "description": "リンク（daq_service:topology:link:<s1>:<c1>,<s2>:<c2>）を追加",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "from_service": {
+            "type": "string"
+          },
+          "from_channel": {
+            "type": "string"
+          },
+          "to_service": {
+            "type": "string"
+          },
+          "to_channel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_service",
+          "from_channel",
+          "to_service",
+          "to_channel"
+        ]
+      }
+    },
+    "delete_link": {
+      "description": "リンクを削除",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "from_service": {
+            "type": "string"
+          },
+          "from_channel": {
+            "type": "string"
+          },
+          "to_service": {
+            "type": "string"
+          },
+          "to_channel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_service",
+          "from_channel",
+          "to_service",
+          "to_channel"
+        ]
+      }
+    }
   }
 }

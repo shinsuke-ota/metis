@@ -9,8 +9,12 @@ reported as failed and never retried automatically.
 """
 import asyncio
 import logging
+import os
+import shlex
+import time
 import uuid
 from collections import deque
+from contextlib import suppress
 from datetime import datetime, timezone
 
 import redis.asyncio as aioredis
@@ -18,6 +22,7 @@ from redis.exceptions import RedisError
 
 import operation_log
 from devices.base import BaseDevice, DeviceStatus
+from devices.programs import allowed_dirs, check_command, parse_command
 from monitor_history import join_source_key
 from . import model
 
@@ -27,6 +32,10 @@ WAIT_INTERVAL = 0.2
 TOPOLOGY_EVERY = 5  # ticks between topology reads
 CONNECTED = ("DEVICE READY", "READY", "RUNNING")
 INITIALIZED = ("READY", "RUNNING")
+# Programs run around start and stop. Their command lines live in Redis under the same keys the
+# earlier metis_vue/metis_fastapi controller used, so both read the same configuration.
+HOOKS = ("pre_start", "post_start", "pre_stop", "post_stop")
+HOOK_OUTPUT = 2000  # characters of output kept in the log
 
 
 def utc_now():
@@ -34,7 +43,11 @@ def utc_now():
 
 
 class JobFailed(Exception):
-    pass
+    """A job that cannot finish; code goes to run_info:daq_error_status like the earlier controller."""
+
+    def __init__(self, message, code="wait_for_state_change"):
+        super().__init__(message)
+        self.code = code
 
 
 class NestDAQDevice(BaseDevice):
@@ -45,10 +58,13 @@ class NestDAQDevice(BaseDevice):
         self.separator = ":"
         self.step_timeout = 60.0
         self.auto_increment = True
+        self.hook_timeout = 60.0
+        self.stop_to_idle = True
         self.registry = None
         self.metrics_client = None
         self.instances = {}
-        self.run_info = {"run_number": None, "latest_run_number": None}
+        self.run_info = {"run_number": None, "latest_run_number": None, "run_comment": "",
+                         "daq_error_status": "", "run_start_unix_time": "", "hooks": dict.fromkeys(HOOKS, "")}
         self.metrics = {}
         self.topology = {"endpoints": [], "links": []}
         self.online = False
@@ -68,7 +84,8 @@ class NestDAQDevice(BaseDevice):
     def settings(self):
         return {"registry_url": self.registry_url, "metrics_url": self.metrics_url,
                 "separator": self.separator, "step_timeout": self.step_timeout,
-                "auto_increment": self.auto_increment}
+                "auto_increment": self.auto_increment, "hook_timeout": self.hook_timeout,
+                "stop_to_idle": self.stop_to_idle}
 
     def restore_settings(self, settings):
         self.registry_url = settings.get("registry_url", self.registry_url)
@@ -76,6 +93,8 @@ class NestDAQDevice(BaseDevice):
         self.separator = settings.get("separator", self.separator)
         self.step_timeout = float(settings.get("step_timeout", self.step_timeout))
         self.auto_increment = bool(settings.get("auto_increment", self.auto_increment))
+        self.hook_timeout = float(settings.get("hook_timeout", self.hook_timeout))
+        self.stop_to_idle = bool(settings.get("stop_to_idle", self.stop_to_idle))
 
     def observe(self, catalog, own_id):
         self.device_id = own_id
@@ -191,11 +210,18 @@ class NestDAQDevice(BaseDevice):
             raise ValueError("step_timeout は 1〜3600 秒です")
         if not isinstance(auto_increment, bool):
             raise ValueError("auto_increment は true/false です")
+        hook_timeout = parameters.get("hook_timeout", self.hook_timeout)
+        if type(hook_timeout) not in (int, float) or not 1 <= hook_timeout <= 3600:
+            raise ValueError("hook_timeout は 1〜3600 秒です")
+        stop_to_idle = parameters.get("stop_to_idle", self.stop_to_idle)
+        if not isinstance(stop_to_idle, bool):
+            raise ValueError("stop_to_idle は true/false です")
         if self.job_running():
             raise ValueError("実行中のジョブがあるため接続先を変更できません")
         await self.drop_clients()
         self.registry_url, self.metrics_url = registry_url.strip(), metrics_url.strip()
         self.separator, self.step_timeout, self.auto_increment = separator, float(step_timeout), auto_increment
+        self.hook_timeout, self.stop_to_idle = float(hook_timeout), stop_to_idle
         self.online, self.instances, self.metrics = False, {}, {}
         self.ticks = 0
         return self.settings()
@@ -214,6 +240,45 @@ class NestDAQDevice(BaseDevice):
         await self.note("incr", f"run_info:run_number = {number}")
         self.run_info["run_number"] = number
         return {"run_number": number}
+
+    async def op_set_run_comment(self, parameters):
+        comment = parameters.get("comment")
+        if not isinstance(comment, str) or len(comment) > 1000:
+            raise ValueError("comment は 1000 文字以内の文字列です")
+        await self.client().set("run_info:run_comment", comment)
+        await self.note("set", f"run_info:run_comment = {comment}")
+        self.run_info["run_comment"] = comment
+        return {"comment": comment}
+
+    async def op_set_hook(self, parameters):
+        name, command = parameters.get("name"), parameters.get("command", "")
+        if name not in HOOKS:
+            raise ValueError("name は " + ", ".join(HOOKS) + " のいずれかです")
+        if not isinstance(command, str) or len(command) > 2000:
+            raise ValueError("command は文字列です")
+        command = command.strip()
+        if command:
+            check_command(parse_command(command, name), name)
+        key = model.HOOK_KEYS[name]
+        await self.client().set(key, command)
+        await self.note("set", f"{key} = {command}")
+        self.run_info["hooks"][name] = command
+        return {"name": name, "command": command}
+
+    async def op_run_hook(self, parameters):
+        name = parameters.get("name")
+        if name not in HOOKS:
+            raise ValueError("name は " + ", ".join(HOOKS) + " のいずれかです")
+        self.refuse_if_busy()
+        if not self.run_info["hooks"].get(name):
+            raise ValueError(f"{name} のスクリプトが設定されていません")
+
+        async def single():
+            error = await self.run_hook(name, self.run_info["run_number"], ["all"])
+            if error:
+                raise JobFailed(error, code=f"script_error:{model.HOOK_KEYS[name]}")
+            return f"{name} を実行しました"
+        return self.start_job("run_hook", single(), {})
 
     async def op_change_state(self, parameters):
         command = parameters.get("command")
@@ -330,22 +395,29 @@ class NestDAQDevice(BaseDevice):
 
     async def run_job(self, coroutine):
         job = self.job
+        error_status = ""
         try:
             await self.note(job["operation"], "開始", outcome="started", parameters={"job_id": job["id"]})
+            await self.client().set("run_info:daq_error_status", "")
             message = await coroutine
             job.update(status="succeeded", message=message or "")
         except asyncio.CancelledError:
             job.update(status="cancelled", message=f"{job['step']} の途中で中止しました")
         except JobFailed as exc:
             job.update(status="failed", message=str(exc))
+            error_status = exc.code
         except (RedisError, OSError, asyncio.TimeoutError) as exc:
             job.update(status="failed", message=f"Redis 操作に失敗しました: {exc}")
+            error_status = "publish_error"
         except Exception as exc:  # keep the job record truthful whatever happens
             LOG.exception("NestDAQ job failed")
             job.update(status="failed", message=f"{type(exc).__name__}: {exc}")
         finally:
             coroutine.close()  # never started if cancelled during the first note
         job["finished_at"] = utc_now()
+        if error_status:
+            with suppress(RedisError, OSError, ConnectionError):
+                await self.client().set("run_info:daq_error_status", error_status)
         await self.note(job["operation"], job["message"],
                         outcome="ok" if job["status"] == "succeeded" else job["status"],
                         parameters={"job_id": job["id"]})
@@ -381,11 +453,50 @@ class NestDAQDevice(BaseDevice):
         items = [f"{name}={state}" for name, state in sorted(behind.items())]
         return ", ".join(items[:10]) + (f" ほか {len(items) - 10} 件" if len(items) > 10 else "")
 
+    async def run_hook(self, name, run_number, services):
+        """Run a configured pre/post program; returns an error text or ''. Never retried."""
+        line = ((await self.client().get(model.HOOK_KEYS[name])) or "").strip()
+        if not line:
+            return ""
+        self.job["step"] = name
+        try:
+            command = check_command(parse_command(line, name), name)
+        except ValueError as exc:
+            await self.note("hook", str(exc), outcome="failed", parameters={"hook": name})
+            return str(exc)
+        env = {**os.environ, "METIS_HOOK": name, "METIS_RUN_NUMBER": "" if run_number is None else str(run_number),
+               "METIS_SERVICES": ",".join(services), "NESTDAQ_REGISTRY_URL": self.registry_url,
+               "NESTDAQ_METRICS_URL": self.metrics_url}
+        process = await asyncio.create_subprocess_exec(
+            *command, env=env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), self.hook_timeout)
+            error = "" if process.returncode == 0 else f"{name} が終了コード {process.returncode} で終わりました"
+        except asyncio.TimeoutError:
+            process.kill()
+            output, _ = await process.communicate()
+            error = f"{name} が {self.hook_timeout:g} 秒で終わらないため止めました"
+        except asyncio.CancelledError:
+            process.kill()
+            await process.wait()
+            raise
+        text = output.decode(errors="replace")[-HOOK_OUTPUT:]
+        await self.note("hook", f"{shlex.join(command)} → exit {process.returncode}\n{text}".rstrip(),
+                        outcome="failed" if error else "ok", parameters={"hook": name})
+        return error
+
     async def run_start(self, number, services):
         client = self.client()
         if number is not None:
             await client.set("run_info:run_number", number)
             await self.note("set", f"run_info:run_number = {number}")
+        # As in the earlier controller, a failing pre-start script stops the sequence before CONNECT.
+        error = await self.run_hook("pre_start", number if number is not None else
+                                    await client.get("run_info:run_number"), services)
+        if error:
+            raise JobFailed(f"{error}。状態遷移コマンドは送っていません",
+                            code=f"script_error:{model.HOOK_KEYS['pre_start']}")
         current = model.selected(await model.read_instances(client, self.separator), services)
         if any(item["state"] not in CONNECTED for item in current.values()):
             self.job["step"] = "CONNECT"
@@ -400,25 +511,39 @@ class NestDAQDevice(BaseDevice):
         if run_number is not None:
             await client.set("run_info:latest_run_number", run_number)
             await self.note("set", f"run_info:latest_run_number = {run_number}")
+        await client.set("run_info:run_start_unix_time", int(time.time()))
         self.job["step"] = "RUN"
         await self.publish("RUN", services)
         await self.wait_for(services, ("RUNNING",), "RUNNING")
         self.run_info = await model.read_run_info(client)
-        return f"ラン {run_number} を開始しました"
+        message = f"ラン {run_number} を開始しました"
+        error = await self.run_hook("post_start", run_number, services)
+        return message + (f"（ただし {error}）" if error else "")
 
     async def run_stop(self, services, increment):
         client = self.client()
+        latest = await client.get("run_info:latest_run_number")
+        # A failing pre-stop must not keep the run going: it is reported, and STOP is sent anyway.
+        warnings = [error for error in [await self.run_hook("pre_stop", latest, services)] if error]
         self.job["step"] = "STOP"
         await self.publish("STOP", services)
         await self.wait_for(services, [state for state in model.STATES if state != "RUNNING"], "停止")
-        latest = await client.get("run_info:latest_run_number")
+        if self.stop_to_idle:
+            # Like the earlier controller: STOP → RESET TASK → RESET DEVICE, ending in IDLE.
+            self.job["step"] = "RESET TASK"
+            await self.publish("RESET TASK", services)
+            await self.wait_for(services, ("DEVICE READY", "IDLE"), "DEVICE READY")
+            self.job["step"] = "RESET DEVICE"
+            await self.publish("RESET DEVICE", services)
+            await self.wait_for(services, ("IDLE",), "IDLE")
+        warnings += [error for error in [await self.run_hook("post_stop", latest, services)] if error]
         message = f"ラン {latest} を停止しました"
         if increment:
             number = await client.incr("run_info:run_number")
             await self.note("incr", f"run_info:run_number = {number}")
             message += f"（次のラン番号 {number}）"
         self.run_info = await model.read_run_info(client)
-        return message
+        return message + "".join(f"（ただし {warning}）" for warning in warnings)
 
     # ----- monitors -----
 
@@ -436,8 +561,13 @@ class NestDAQDevice(BaseDevice):
             "registry_url": self.registry_url, "metrics_url": self.metrics_url,
             "separator": self.separator, "step_timeout": self.step_timeout,
             "auto_increment": self.auto_increment, "polled_at": self.polled_at,
+            "hooks": self.run_info["hooks"], "hook_timeout": self.hook_timeout, "stop_to_idle": self.stop_to_idle,
+            "run_comment": self.run_info["run_comment"], "daq_error_status": self.run_info["daq_error_status"],
+            "run_start_unix_time": self.run_info["run_start_unix_time"],
+            "allowed_dirs": [str(path) for path in allowed_dirs()],
             "summary": model.summarise(self.instances) if self.online else None,
             "run_number": self.run_info["run_number"], "latest_run_number": self.run_info["latest_run_number"],
+
             "services": list(services.values()), "topology": self.topology,
             "job": dict(self.job) if self.job else None, "events": list(self.events)[:20],
             "commands": list(model.COMMANDS), "endpoint_fields": list(model.ENDPOINT_FIELDS),

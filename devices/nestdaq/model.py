@@ -93,9 +93,20 @@ async def read_instances(client, sep=":"):
     return result
 
 
+# Keys of the earlier metis_vue/metis_fastapi NestDAQ controller, kept so both can share a Redis.
+HOOK_KEYS = {"pre_start": "run_info:pre_start_script", "post_start": "run_info:post_start_script",
+             "pre_stop": "run_info:pre_stop_script", "post_stop": "run_info:post_stop_script"}
+RUN_INFO_TEXT = ("run_comment", "daq_error_status", "run_start_unix_time")
+
+
 async def read_run_info(client):
-    number, latest = await client.mget("run_info:run_number", "run_info:latest_run_number")
-    return {"run_number": to_int(number), "latest_run_number": to_int(latest)}
+    keys = ["run_info:run_number", "run_info:latest_run_number",
+            *(f"run_info:{name}" for name in RUN_INFO_TEXT), *HOOK_KEYS.values()]
+    values = await client.mget(*keys)
+    info = {"run_number": to_int(values[0]), "latest_run_number": to_int(values[1])}
+    info.update({name: value or "" for name, value in zip(RUN_INFO_TEXT, values[2:5])})
+    info["hooks"] = {name: (value or "").strip() for name, value in zip(HOOK_KEYS, values[5:])}
+    return info
 
 
 def to_int(value):

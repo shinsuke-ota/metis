@@ -16,6 +16,10 @@ const settingsDialog = ref(null);
 const settings = ref({});
 const endpointDraft = ref(blankEndpoint());
 const linkDraft = ref({ from_service: '', from_channel: '', to_service: '', to_channel: '' });
+const commentDraft = ref('');
+const hookDrafts = ref({});
+const hookNames = { pre_start: '開始前 (pre-start)', post_start: '開始後 (post-start)', pre_stop: '停止前 (pre-stop)', post_stop: '停止後 (post-stop)' };
+const jobNames = { start_run: 'ラン開始', stop_run: 'ラン停止', run_hook: 'スクリプト実行' };
 let unsubscribe;
 
 function blankEndpoint() {
@@ -140,15 +144,31 @@ function sendCommand() {
     r => `${r.command} を送りました（受信プロセス数 ${r.receivers}）。`);
 }
 
+function setComment() {
+  run('set_run_comment', { comment: commentDraft.value }, () => 'ランコメントを設定しました。')
+    .then(result => { if (result) commentDraft.value = ''; });
+}
+
+function setHook(name, command) {
+  run('set_hook', { name, command }, r => r.command ? `${hookNames[name]} を設定しました。` : `${hookNames[name]} を解除しました。`)
+    .then(result => { if (result) delete hookDrafts.value[name]; });
+}
+
+function runHook(name) {
+  if (!confirm(`${hookNames[name]} のスクリプトを今すぐ実行しますか？`)) return;
+  run('run_hook', { name }, () => '実行を受け付けました。結果は下の操作記録に出ます。');
+}
+
 function openSettings() {
   settings.value = { registry_url: data.value.registry_url ?? '', metrics_url: data.value.metrics_url ?? '',
     separator: data.value.separator ?? ':', step_timeout: data.value.step_timeout ?? 60,
-    auto_increment: data.value.auto_increment ?? true };
+    auto_increment: data.value.auto_increment ?? true, hook_timeout: data.value.hook_timeout ?? 60,
+    stop_to_idle: data.value.stop_to_idle ?? true };
   settingsDialog.value?.showModal();
 }
 
 async function saveSettings() {
-  const result = await run('configure', { ...settings.value, step_timeout: Number(settings.value.step_timeout) },
+  const result = await run('configure', { ...settings.value, step_timeout: Number(settings.value.step_timeout), hook_timeout: Number(settings.value.hook_timeout) },
     () => '接続設定を保存しました。');
   if (result) settingsDialog.value?.close();
 }
@@ -241,9 +261,15 @@ onUnmounted(() => unsubscribe?.());
           <button type="button" :disabled="!online || busy || runDraft === ''" @click="setRunNumber">設定</button>
           <button type="button" :disabled="!online || busy" @click="run('increment_run_number', {}, r => `次のラン番号を ${r.run_number} にしました。`)">+1</button>
         </div>
-        <p class="nestdaq-row">停止後に番号を 1 増やす: {{ data.auto_increment ? 'する' : 'しない' }}（接続設定で変更）。開始は CONNECT → INIT TASK → RUN を順に送り、各段階を最大 {{ data.step_timeout }} 秒待ちます。</p>
+        <form class="nestdaq-row" @submit.prevent="setComment">
+          <span>コメント: {{ data.run_comment || '（なし）' }}</span>
+          <input v-model="commentDraft" size="30" maxlength="1000" placeholder="ランコメント">
+          <button type="submit" :disabled="!online || busy">設定</button>
+        </form>
+        <p v-if="data.daq_error_status" class="nestdaq-error">エラー状態（run_info:daq_error_status）: {{ data.daq_error_status }}</p>
+        <p class="nestdaq-row">開始: pre-start → CONNECT → INIT TASK → RUN → post-start。停止: pre-stop → STOP{{ data.stop_to_idle ? ' → RESET TASK → RESET DEVICE' : '' }} → post-stop。各状態を最大 {{ data.step_timeout }} 秒待ちます。停止後に番号を 1 増やす: {{ data.auto_increment ? 'する' : 'しない' }}（接続設定で変更）。</p>
         <div v-if="job" class="nestdaq-job" :data-status="job.status" role="status">
-          <strong>{{ job.operation === 'start_run' ? 'ラン開始' : 'ラン停止' }}</strong>:
+          <strong>{{ jobNames[job.operation] ?? job.operation }}</strong>:
           {{ { running: '実行中', succeeded: '完了', failed: '失敗', cancelled: '中止' }[job.status] }}
           <span v-if="job.status === 'running'"> — {{ job.step }}</span>
           <span v-if="job.message"> — {{ job.message }}</span>
@@ -348,6 +374,28 @@ onUnmounted(() => unsubscribe?.());
       </details>
     </section>
 
+    <section aria-label="開始・停止の前後に実行するスクリプト">
+      <details>
+        <summary>開始・停止の前後に実行するスクリプト</summary>
+        <p>設定は Redis の run_info:*_script に保存され、以前の metis_vue と共通です。実行ファイルは絶対パスで書き、引数を続けられます（シェルは通しません）。
+          実行できるのは {{ data.allowed_dirs?.length ? data.allowed_dirs.join(', ') : '（このノードのホストで METIS_PROCESS_ALLOWED_DIRS が未設定のため実行できません）' }} の中のファイルだけです。
+          環境変数 METIS_HOOK、METIS_RUN_NUMBER、NESTDAQ_REGISTRY_URL を渡します。制限時間は {{ data.hook_timeout }} 秒です。pre-start が失敗すると開始を中止し、その他の失敗は報告して続けます。</p>
+        <table>
+          <tbody>
+            <tr v-for="(label, name) in hookNames" :key="name">
+              <th>{{ label }}</th>
+              <td style="white-space:normal"><code>{{ data.hooks?.[name] || '（なし）' }}</code></td>
+              <td><input :value="hookDrafts[name] ?? data.hooks?.[name] ?? ''" size="28" placeholder="/path/to/script.sh 引数"
+                         @input="hookDrafts[name] = $event.target.value"></td>
+              <td style="white-space:normal"><button type="button" :disabled="!online || busy" @click="setHook(name, hookDrafts[name] ?? data.hooks?.[name] ?? '')">設定</button>
+                <button type="button" :disabled="!online || busy || !data.hooks?.[name]" @click="setHook(name, '')">解除</button>
+                <button type="button" :disabled="!online || busy || jobRunning || !data.hooks?.[name]" @click="runHook(name)">今すぐ実行</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </details>
+    </section>
+
     <section aria-label="個別コマンド">
       <details>
         <summary>状態遷移コマンドを個別に送る</summary>
@@ -381,6 +429,8 @@ onUnmounted(() => unsubscribe?.());
         <label>区切り文字<input v-model="settings.separator" maxlength="3" size="3"></label>
         <label>各段階の待ち時間（秒）<input v-model="settings.step_timeout" type="number" min="1" max="3600"></label>
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.auto_increment" type="checkbox"> 停止後にラン番号を 1 増やす</label>
+        <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.stop_to_idle" type="checkbox"> 停止時に RESET TASK・RESET DEVICE まで進める（IDLE にする）</label>
+        <label>スクリプトの制限時間（秒）<input v-model="settings.hook_timeout" type="number" min="1" max="3600"></label>
         <div class="nestdaq-row">
           <button type="submit" class="primary" :disabled="busy">保存</button>
           <button type="button" @click="settingsDialog.close()">閉じる</button>
