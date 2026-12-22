@@ -162,3 +162,43 @@ def test_nestdaq_switches_heartbeat_frames_through_the_node(tmp_path, monkeypatc
     asyncio.run(scenario())
     assert calls == [("RCNP:clockroot", "set_hbf_state", {"on": True}),
                      ("RCNP:clockroot", "set_hbf_state", {"on": False})]
+
+
+def test_board_access_is_serialised_across_instances_of_the_same_board(monkeypatch):
+    active, overlaps, order = [0], [], []
+
+    async def guarded(label, result):
+        active[0] += 1
+        overlaps.append(active[0])
+        order.append(label)
+        await asyncio.sleep(0.05)
+        active[0] -= 1
+        return result
+
+    async def get_version(host):
+        return await guarded("version", (driver.HRTDC, "v1"))
+
+    async def read_scaler(host, slot):
+        return await guarded("scaler", (1, 1, [0] * 32))
+
+    async def read_hbf_state(host):
+        return await guarded("hbf-read", False)
+
+    async def set_hbf_state(host, on):
+        return await guarded("hbf-set", on)
+
+    for name, function in (("get_version", get_version), ("read_scaler", read_scaler),
+                           ("read_hbf_state", read_hbf_state), ("set_hbf_state", set_hbf_state)):
+        monkeypatch.setattr(driver, name, function)
+    scalers, root = amaneq_plugin.create_device(), amaneq_plugin.create_device()
+    scalers.restore_settings({"host": "192.168.10.16", "mezzanine": "up"})
+    root.restore_settings({"host": "192.168.10.16", "mezzanine": "up"})
+
+    async def scenario():
+        amaneq_plugin.BOARD_LOCKS.clear()
+        await asyncio.gather(scalers.poll(), root.operate("set_hbf_state", {"on": True}),
+                             scalers.operate("read_scalers", {}))
+    asyncio.run(scenario())
+    assert max(overlaps) == 1  # never two RBCP sequences on the board at once
+    first_poll = order[:order.index("hbf-read") + 1]
+    assert first_poll == ["version", "scaler", "hbf-read"]  # the latch-and-read sequence was not split

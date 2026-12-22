@@ -7,6 +7,15 @@ from uuid import uuid4
 from devices.base import BaseDevice, DeviceStatus
 from . import driver
 
+# One lock per board address, shared by every AMANEQ instance in this node. RBCP sequences such as a
+# scaler latch-and-read must not interleave with other accesses to the same board, even when the board
+# is registered twice (e.g. once as the clock root, once for its scalers).
+BOARD_LOCKS = {}
+
+
+def board_lock(host):
+    return BOARD_LOCKS.setdefault(host, asyncio.Lock())
+
 
 class AmaneqDevice(BaseDevice):
     def __init__(self):
@@ -63,7 +72,7 @@ class AmaneqDevice(BaseDevice):
             await asyncio.gather(self.poll_task, return_exceptions=True)
 
     async def poll(self):
-        async with self.lock:
+        async with self.lock, board_lock(self.host):
             if self.busy() or not self.host:
                 return
             self.last_poll = monotonic()
@@ -73,7 +82,7 @@ class AmaneqDevice(BaseDevice):
                 pass
 
     async def read_now(self):
-        """Latch and read every scaler slot now; call with self.lock held.
+        """Latch and read every scaler slot now; call with self.lock and board_lock(self.host) held.
 
         Returns {slot: (previous sample or None, sample, previous read time, read time)}.
         """
@@ -126,7 +135,7 @@ class AmaneqDevice(BaseDevice):
         return payload
 
     async def initialize(self):
-        async with self.lock:
+        async with self.lock, board_lock(self.host):
             self.job = {**self.job, "state": "running"}
             try:
                 firmware, _ = await driver.get_version(self.host)
@@ -156,7 +165,7 @@ class AmaneqDevice(BaseDevice):
 
         if self.busy():
             raise ValueError("HRTDC を初期化中です")
-        async with self.lock:
+        async with self.lock, board_lock(self.host):
             if self.busy():
                 raise ValueError("HRTDC を初期化中です")
             if name == "configure" and set(parameters) == {"host", "mezzanine"}:

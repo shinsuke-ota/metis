@@ -35,4 +35,9 @@ Synchronization タブ、または `{"operation":"set_hbf_state","parameters":{"
 下流には LACCP で伝わります。スタンドアロン動作のボードは常に ON です。現在値は監視値 `hbf_state` に出ます（このボードのレジスタ値）。
 ラン開始・停止に合わせて切り替えるには NestDAQ プラグインの `hbf_devices` を使います。
 
+ボードへのアクセス（定期のスケーラー読み出し、`read_scalers`、`set_hbf_state`、マスク、同期状態、初期化）は、
+同じ IP アドレスごとに１つのロックで順番に行い、途中で割り込みません。NestDAQ プラグインからの ON/OFF やスケーラー記録も
+AMANEQ プラグインの操作として届くので、同じロックを通ります。同じノード内で１枚のボードを２つのインスタンスに登録しても
+ロックは共有されますが、別のノード（別のプロセス）から同じボードに触ると排他できません。１枚のボードは１つのノードだけに登録してください。
+
 [AMANEQ User Guide](https://spadi-alliance.rcnp.osaka-u.ac.jp/ug-amaneq/)
