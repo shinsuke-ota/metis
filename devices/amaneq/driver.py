@@ -9,8 +9,14 @@ HEADER = Struct("!BBBBI")
 RBCP_PORT = 4660
 RBCP_TIMEOUT = 0.25
 REGISTER_BYTE_STEP = 0x10000
-FIRMWARE = {0x60C4: "Str-LRTDC", 0x61C4: "Str-LRTDC-10G", 0xC480: "Str-HRTDC"}
+FIRMWARE = {0x60C4: "Str-LRTDC", 0x61C4: "Str-LRTDC-10G", 0xC480: "Str-HRTDC",
+            0xF000: "MikumariClock-Root", 0xF100: "MikumariClock-Hub"}
 HRTDC = 0xC480
+TDC_FIRMWARE = (0x60C4, 0x61C4, HRTDC)
+# MIKUMARI Utility kAddrHbfState (hul-common-lib RegisterMapCommon.hh), as set_hbfstate writes it.
+# 1 = heartbeat frames in DAQ running state, 0 = idle. Only the root of the clock network decides;
+# the state reaches the other boards through LACCP. A standalone board is always on.
+HBF_STATE = 0x00B00000
 SYSTEM_WORDS = 18
 COUNTER_MODULUS = 1 << 32
 FRAME_MODULUS = 1 << 24
@@ -305,6 +311,24 @@ async def get_version(host):
     """
     with connect(host) as board:
         return await board.get_version()
+
+
+async def read_hbf_state(host):
+    """host の heartbeat frame 状態レジスタを読み、True（on）/ False（off）を返す。"""
+    with connect(host) as board:
+        return bool(await board.read_register(HBF_STATE) & 1)
+
+
+async def set_hbf_state(host, on):
+    """set_hbfstate と同じく heartbeat frame 状態を on/off にし、読み戻して確かめる。
+
+    読み戻しが一致しなければ ConnectionError。
+    """
+    with connect(host) as board:
+        await board.write_register(HBF_STATE, 1 if on else 0)
+        if bool(await board.read_register(HBF_STATE) & 1) != bool(on):
+            raise ConnectionError("heartbeat frame 状態の読み戻しが一致しません")
+    return bool(on)
 
 
 async def show_mikumari(host):

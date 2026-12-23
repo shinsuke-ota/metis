@@ -15,13 +15,15 @@ from time import monotonic
 from urllib.parse import urlsplit
 
 import websockets
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+import operation_log
 import protocol
 from protocol import ProtocolError
 from devices.base import DeviceStatus
+from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from monitor_history import SQLiteMonitorHistory, sample_identity
@@ -45,7 +47,9 @@ def registrations(config):
 
 
 def public_config(config):
+    environment_dirs = [item for item in os.getenv("METIS_PROCESS_ALLOWED_DIRS", "").split(os.pathsep) if item.strip()]
     return {**config, "available_plugins": list(PLUGINS), "available_management_plugins": MANAGEMENT_PLUGINS,
+            "environment_program_dirs": environment_dirs,
             "management_publication_defaults": {
                 name: getattr(PLUGINS[name], "publish_by_default", True) for name in MANAGEMENT_PLUGINS}}
 
@@ -66,7 +70,9 @@ def load_config():
     config.update(device_instances=json.loads(values.get("device_instances", "[]")),
                   management_plugins=json.loads(values.get("management_plugins", "{}")),
                   management_publication=json.loads(values.get("management_publication", "{}")),
-                  tab_visibility=json.loads(values.get("tab_visibility", "{}")))
+                  tab_visibility=json.loads(values.get("tab_visibility", "{}")),
+                  allowed_program_dirs=json.loads(values.get("allowed_program_dirs", "[]")))
+    programs.configured_dirs = config["allowed_program_dirs"]
     return config
 
 
@@ -142,9 +148,15 @@ def validate_config(values, current):
     visibility = current["tab_visibility"] if values.tab_visibility is None else values.tab_visibility
     if any(not re.fullmatch(r"[A-Za-z0-9_-]{1,100}:[A-Za-z0-9_-]{1,100}", key) for key in visibility):
         raise HTTPException(422, "タブ表示設定にはノード ID:インスタンス ID を指定してください")
+    allowed = current["allowed_program_dirs"] if values.allowed_program_dirs is None else values.allowed_program_dirs
+    try:
+        allowed = programs.validate_dirs(allowed)
+    except ValueError as error:
+        raise HTTPException(422, f"プログラムを実行できるディレクトリ: {error}") from None
     return {"node_id": node_id, "parent_ws": parent_ws, "device_plugin": values.device_plugin,
             "device_instances": instances, "management_plugins": managers,
-            "management_publication": publication, "tab_visibility": visibility, **history}
+            "management_publication": publication, "tab_visibility": visibility,
+            "allowed_program_dirs": allowed, **history}
 
 
 def parse_request_timeout(value):
@@ -160,6 +172,8 @@ class Operation(BaseModel):
     parameters: dict = {}
     # Overrides the node's request_timeout for this call (seconds, end to end).
     timeout: float | None = Field(default=None, gt=0, le=MAX_REQUEST_TIMEOUT)
+    # Who asked, for the operation log. The X-Metis-Operator header is used when absent.
+    operator: str | None = Field(default=None, max_length=100)
 
 
 class OperationDescriptor(BaseModel):
@@ -185,6 +199,8 @@ class Configuration(BaseModel):
     monitor_mode: str | None = None
     monitor_interval: str | None = None
     request_timeout: str | None = None
+    # Directories whose programs plugins such as process and nestdaq may run on this host.
+    allowed_program_dirs: list[str] | None = None
 
 
 class Node:
@@ -229,13 +245,20 @@ class Node:
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
 
     def bind_plugin_services(self, devices):
-        for device in devices.values():
+        plugins = registrations(self.config)
+        for instance, device in devices.items():
             bind = getattr(device, "bind_monitor_history", None)
             if callable(bind):
                 bind(lambda: self.monitor_history)
             bind_request = getattr(device, "bind_device_request", None)
             if callable(bind_request):
                 bind_request(self.request)
+            # A plugin that changes its own settings outside an operation (e.g. after a failed
+            # background job) saves them through this, the same way operations are saved.
+            bind_saver = getattr(device, "bind_settings_saver", None)
+            if callable(bind_saver) and instance in plugins:
+                key = settings_key(plugins[instance], instance)
+                bind_saver(lambda device=device, key=key: save_config({key: json.dumps(device.settings())}))
 
     def published(self, device_id):
         instance = device_id.removeprefix(self.node_id + ":")
@@ -864,6 +887,7 @@ async def put_config(values: Configuration):
     connection_changed = any(changed[key] != node.config[key] for key in ("node_id", "parent_ws"))
     timing_changed = any(changed[key] != node.config[key] for key in ("monitor_mode", "monitor_interval", "monitor_db"))
     def apply_monitor_config():
+        programs.configured_dirs = changed["allowed_program_dirs"]
         node.request_timeout = float(changed["request_timeout"])
         node.monitor_history = history
         node.sample_mode = changed["monitor_mode"]
@@ -1068,15 +1092,35 @@ async def list_operations(device_id: str):
 
 
 @app.post("/api/devices/{device_id}/operations")
-async def operate(device_id: str, request: Operation):
+async def operate(device_id: str, request: Operation, http: Request):
+    operator = (request.operator or http.headers.get("x-metis-operator", ""))[:100].strip()
+    client = http.client.host if http.client else ""
+
+    async def log(outcome, detail):
+        await asyncio.to_thread(operation_log.record, "request", device_id, request.operation, request.parameters,
+                                operator=operator, client=client, outcome=outcome, detail=detail)
     try:
-        return await node.request(device_id, request.operation, request.parameters, request.timeout)
+        result = await node.request(device_id, request.operation, request.parameters, request.timeout)
     except ValueError as exc:
+        await log("rejected", str(exc))
         raise HTTPException(400, str(exc)) from None
     except asyncio.TimeoutError as exc:
+        await log("timeout", str(exc))
         raise HTTPException(504, str(exc) or "operation timed out") from None
     except (ConnectionError, RuntimeError, WebSocketDisconnect) as exc:
+        await log("unreachable", str(exc))
         raise HTTPException(503, str(exc)) from None
+    except Exception as exc:
+        await log("error", f"{type(exc).__name__}: {exc}")
+        raise
+    await log("ok", result)
+    return result
+
+
+@app.get("/api/operation-log")
+async def get_operation_log(limit: int = 100, device_id: str | None = None, since: str | None = None):
+    """Operations received by this node and actions of its device plugins, newest first."""
+    return await asyncio.to_thread(operation_log.query, max(1, min(limit, 1000)), device_id, since)
 
 
 @app.get("/api/devices/{device_id}/monitors/{monitor}/events")

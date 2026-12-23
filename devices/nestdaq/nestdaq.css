@@ -1,0 +1,54 @@
+.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#152532;--muted:#566b7b;--accent:#1d5f8c;
+  --run:#1e7a46;--ready:#2a6fb0;--idle:#8a5a12;--error:#b3261e;--none:#7b8792;
+  color:var(--text);background:var(--surface);border:1px solid var(--line);border-radius:.6rem;padding:.8rem 1rem;display:grid;gap:1rem}
+.nestdaq h2,.nestdaq h3{margin:0}
+.nestdaq h3{font-size:1.05rem;margin-bottom:.4rem}
+.nestdaq section{background:#fff;border:1px solid var(--line);border-radius:.5rem;padding:.7rem .85rem}
+.nestdaq button{padding:.35rem .7rem;border-radius:.35rem;border:1px solid var(--line);background:var(--raised);color:var(--text);cursor:pointer}
+.nestdaq button:disabled{opacity:.5;cursor:default}
+.nestdaq button.primary{background:var(--run);border-color:var(--run);color:#fff}
+.nestdaq button.danger{background:var(--error);border-color:var(--error);color:#fff}
+.nestdaq input,.nestdaq select{padding:.3rem .4rem;border:1px solid var(--line);border-radius:.3rem;font:inherit}
+.nestdaq table{border-collapse:collapse;width:100%;font-size:.9rem}
+.nestdaq th,.nestdaq td{text-align:left;padding:.25rem .45rem;border-bottom:1px solid var(--raised);white-space:nowrap}
+.nestdaq td.num,.nestdaq th.num{text-align:right;font-variant-numeric:tabular-nums}
+.nestdaq-header{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;justify-content:space-between}
+.nestdaq-header p{margin:0;color:var(--muted);font-size:.9rem}
+.nestdaq-badge{display:inline-block;padding:.1rem .5rem;border-radius:1rem;font-size:.85rem;font-weight:600;color:#fff;background:var(--none)}
+.nestdaq-badge[data-state="RUNNING"]{background:var(--run)}
+.nestdaq-badge[data-state="READY"],.nestdaq-badge[data-state="DEVICE READY"]{background:var(--ready)}
+.nestdaq-badge[data-state="IDLE"],.nestdaq-badge[data-state="MIXED"]{background:var(--idle)}
+.nestdaq-badge[data-state="ERROR"]{background:var(--error)}
+.nestdaq-run{display:grid;grid-template-columns:auto 1fr;gap:1rem 2rem;align-items:start}
+.nestdaq-run .numbers{display:grid;gap:.3rem}
+.nestdaq-run .big{font-size:2rem;font-weight:700;font-variant-numeric:tabular-nums}
+.nestdaq-run .controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.nestdaq-run .controls button{font-size:1.05rem;padding:.5rem 1.2rem}
+.nestdaq-job{margin:.5rem 0 0;padding:.4rem .6rem;border-radius:.35rem;background:var(--raised)}
+.nestdaq-job[data-status="failed"]{background:#fbe3e1;color:var(--error)}
+.nestdaq-job[data-status="succeeded"]{background:#e1f3e8}
+.nestdaq-message{margin:0;color:var(--accent)}
+.nestdaq-error{margin:0;color:var(--error)}
+.nestdaq-row{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;margin:.35rem 0}
+.nestdaq-graph{width:100%;overflow-x:auto}
+.nestdaq-graph svg{display:block}
+.nestdaq-graph .node rect{fill:#fff;stroke:var(--line);stroke-width:1.5}
+.nestdaq-graph .node[data-state="RUNNING"] rect{stroke:var(--run);fill:#e8f5ed}
+.nestdaq-graph .node[data-state="READY"] rect,.nestdaq-graph .node[data-state="DEVICE READY"] rect{stroke:var(--ready);fill:#e7f0fa}
+.nestdaq-graph .node[data-state="ERROR"] rect{stroke:var(--error);fill:#fbe3e1}
+.nestdaq-graph .node[data-state="MIXED"] rect,.nestdaq-graph .node[data-state="IDLE"] rect{stroke:var(--idle);fill:#fbf1e1}
+.nestdaq-graph .node[data-selected="true"] rect{stroke-width:3}
+.nestdaq-graph .node text{font-size:13px;fill:var(--text)}
+.nestdaq-graph .node text.sub{font-size:11px;fill:var(--muted)}
+.nestdaq-graph .edge path{fill:none;stroke:var(--muted);stroke-width:1.5}
+.nestdaq-graph .edge text{font-size:11px;fill:var(--muted)}
+.nestdaq details summary{cursor:pointer;font-weight:600}
+.nestdaq dialog{border:1px solid var(--line);border-radius:.6rem;padding:1rem;max-width:32rem}
+.nestdaq dialog label{display:grid;gap:.2rem;margin:.4rem 0}
+.nestdaq .events{max-height:14rem;overflow:auto;font-size:.85rem}
+.nestdaq .events td{white-space:normal}
+.nestdaq .events tr[data-outcome="failed"] td,.nestdaq .events tr[data-outcome="cancelled"] td{color:var(--error)}
+@media (max-width:700px){.nestdaq-run{grid-template-columns:1fr}}
+.nestdaq{box-sizing:border-box;max-width:100%;min-width:0}
+.nestdaq section{min-width:0;overflow-x:auto}
+.nestdaq-job strong{font-size:1rem}
