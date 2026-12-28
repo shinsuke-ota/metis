@@ -13,6 +13,10 @@ def unix(value):
         return None
 
 
+def run_number(value):
+    return "—" if value in (None, "") else str(value)
+
+
 def service_row(service):
     counts, instances = service["counts"], service["instances"]
     badges = [{"badge": state, "text": f"{state} {count}"} for state, count in sorted(counts.items())]
@@ -33,8 +37,8 @@ def cards(devices):
         started = unix(data.get("run_start_unix_time"))
         state = data.get("summary") or "不明"
         interval = data.get("auto_run_seconds")
-        run = (fact("ラン番号", str(data.get("latest_run_number") or "—"), "large") if running else
-               fact("次のラン番号", str(data.get("run_number") or "—"), "large"))
+        run = (fact("ラン番号", run_number(data.get("latest_run_number")), "large") if running else
+               fact("次のラン番号", run_number(data.get("run_number")), "large"))
         if not data.get("auto_run_enabled"):
             auto = fact("auto run", "無効")
         elif live and running and started and interval:
