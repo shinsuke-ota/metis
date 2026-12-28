@@ -124,3 +124,16 @@ def test_summary_over_the_tree(nodes):  # noqa: F811
     data = wait_for(lambda: (d := get())["counts"]["unknown"] == 1 and d)
     assert [p["source"] for p in data["problems"]] == ["D（1 台）"]
     assert [row["stale"] for row in data["cards"][-1]["blocks"][0]["rows"]] == [False, True]
+
+
+def test_loss_of_a_grandchild_without_devices_is_shown(nodes):  # noqa: F811
+    root = nodes("A", node_id="A")
+    middle = nodes("B", node_id="B", parent_ws=root.ws)
+    leaf = nodes("C", node_id="C", parent_ws=middle.ws)
+    get = lambda: http("GET", root.url + "/api/summary")[1]
+    wait_for(lambda: len(get()["cards"][-1]["blocks"][0]["rows"]) == 3 and not get()["problems"])
+    leaf.stop()
+    problem, = wait_for(lambda: get()["problems"])
+    assert (problem["source"], problem["state"]) == ("B", "unknown")
+    rows = {row["cells"][0]: row["cells"][1]["state"] for row in get()["cards"][-1]["blocks"][0]["rows"]}
+    assert rows["B"] == "unknown"

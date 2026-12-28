@@ -64,6 +64,23 @@ class Summary:
         return {name: name in connected for name in [node.node_id, *sorted(known)] if name}
 
     @staticmethod
+    def reports(node, devices, nodes):
+        """{direct child: state} where a child reports trouble that nothing visible here explains.
+
+        A child's state also covers what it alone knows, such as the loss of a node without devices.
+        """
+        result = {}
+        for child, info in node.child_states.items():
+            if not info["connected"] or info["state"] not in PROBLEM_ORDER:
+                continue
+            below = {child, *node.child_subtrees.get(child, ()),
+                     *(key.split(":")[0] for key in node.advertisements.get(child, ()))}
+            if not (any(not nodes.get(name, True) for name in below)
+                    or any(d["node"] in below and d["state"] in PROBLEM_ORDER for d in devices)):
+                result[child] = info["state"]
+        return result
+
+    @staticmethod
     def explain(device):
         explain = getattr(MODULES.get(device["plugin"]), "problems", None)
         try:
@@ -73,7 +90,7 @@ class Summary:
             found = []
         return found or [("state", device["state"], STATE_TEXT.get(device["state"], device["state"]))]
 
-    def problems(self, devices, nodes):
+    def problems(self, devices, nodes, reports=None):
         found = []
         for name, connected in nodes.items():
             if not connected:
@@ -82,6 +99,10 @@ class Summary:
                               "source": f"{name}（{count} 台）" if count else name,
                               "text": "ノードとの接続が切れています"
                                       + ("。値は最後に受信したものです" if count else "")})
+        for name, state in (reports or {}).items():
+            found.append({"id": name, "key": f"report:{state}", "state": state, "device_id": None, "source": name,
+                          "text": f"ノードが「{STATE_TEXT[state]}」を報告しています。配下のノードの切断など、"
+                                  "ここに出ていない原因が考えられます"})
         for device in devices:
             if device["connected"] and device["state"] in PROBLEM_ORDER:
                 found += [{"id": device["id"], "key": key, "state": state, "source": device["id"],
@@ -107,7 +128,8 @@ class Summary:
         """Called every second so that start times do not depend on the page being open."""
         try:
             devices = self.devices(node)
-            self.problems(devices, self.nodes(node, devices))
+            nodes = self.nodes(node, devices)
+            self.problems(devices, nodes, self.reports(node, devices, nodes))
         except Exception:  # must never stop the node's monitoring loop
             LOG.exception("summary observation failed")
 
@@ -132,11 +154,12 @@ class Summary:
             table(["機器", "状態"], [row([d["name"], device_cell(d)], d, link=True) for d in devices])])
 
     @staticmethod
-    def node_card(nodes, devices):
+    def node_card(nodes, devices, reports):
         rows, states = [], []
         for name, connected in nodes.items():
             members = [d for d in devices if d["node"] == name]
             state = "unknown" if not connected else worst([d["state"] for d in members]) if members else "healthy"
+            state = reports.get(name, state)
             states.append(state)
             rows.append({**row([name, state_cell(state, None if connected else "切断"), str(len(members))]),
                          "stale": not connected})
@@ -146,9 +169,10 @@ class Summary:
     def payload(self, node):
         devices = self.devices(node)
         nodes = self.nodes(node, devices)
+        reports = self.reports(node, devices, nodes)
         counts = dict.fromkeys(("critical", "warning", "unknown", "healthy", "undefined"), 0)
         for device in devices:
             counts[device["state"] if device["state"] in counts else "unknown"] += 1
         return {"now": time(), "node_id": node.node_id, "counts": counts, "total": len(devices),
-                "problems": self.problems(devices, nodes),
-                "cards": [*self.cards(devices), self.node_card(nodes, devices)]}
+                "problems": self.problems(devices, nodes, reports),
+                "cards": [*self.cards(devices), self.node_card(nodes, devices, reports)]}
