@@ -1,11 +1,15 @@
 import { createApp, h, ref, nextTick, onUnmounted } from 'vue';
 import OperationReference from './operation-reference.js';
 
+const STATE_NAMES = {healthy: '正常', warning: '注意', critical: '異常', unknown: '不明', undefined: '状態なし'};
+// "/?device=<ID>" opens that device, even if its tab is hidden (links from the summary page).
+const requestedId = new URLSearchParams(location.search).get('device');
+
 createApp({
   setup() {
     const devices = ref([]);
     const components = ref({});
-    const selectedId = ref(null);
+    const selectedId = ref(requestedId);
     const referenceOpen = ref(false);
     const referenceButton = ref(null);
     async function closeReference() {
@@ -14,15 +18,21 @@ createApp({
       referenceButton.value?.focus();
     }
     let refreshing = false;
+    let scrolled = !requestedId;
     async function refresh() {
       if (refreshing) return;
       refreshing = true;
       try {
         const response = await fetch('/api/devices');
         if (!response.ok) throw new Error(response.status);
-        devices.value = (await response.json()).filter(device => device.show_tab !== false);
+        devices.value = (await response.json()).filter(device => device.show_tab !== false || device.id === requestedId);
         if (!devices.value.some(device => device.id === selectedId.value)) {
           selectedId.value = devices.value[0]?.id ?? null;
+        }
+        if (!scrolled) {
+          scrolled = true;
+          await nextTick();
+          document.getElementById(`tab-${selectedId.value}`)?.scrollIntoView({block: 'nearest', inline: 'center'});
         }
         for (const device of devices.value) {
           if (!device.connected) continue;
@@ -78,8 +88,11 @@ createApp({
               'aria-selected': device.id === selected.id,
               'aria-controls': 'device-panel',
               'data-state': device.state ?? 'unknown',
-              onClick: () => { selectedId.value = device.id; },
-            }, `${device.id} · ${device.connected ? (device.state ?? 'unknown') : '切断'}`))),
+              onClick: () => {
+                selectedId.value = device.id;
+                history.replaceState(null, '', `/?device=${encodeURIComponent(device.id)}`);
+              },
+            }, `${device.id} · ${device.connected ? (STATE_NAMES[device.state] ?? '不明') : '切断'}`))),
           h('button', {ref: referenceButton, type: 'button', class: 'operation-reference-trigger',
             'aria-haspopup': 'dialog', 'aria-expanded': referenceOpen.value,
             onClick: () => { referenceOpen.value = true; }}, '操作一覧'),
