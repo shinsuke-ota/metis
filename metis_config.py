@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -479,31 +480,51 @@ def items(plugin):
             declared[path.parent.name] = operation["parameters"]["properties"]
     if plugin and plugin not in declared:
         raise ConfigError(f"{plugin} は一括設定に対応していません（対応: {', '.join(declared)}）")
-    for name in [plugin] if plugin else declared:
-        print(f"plugin: {name}")
+    for position, name in enumerate([plugin] if plugin else declared):
         channels = declared[name].get("channels", {})
+        print(("\n" if position else "") + f"■ {name}")
         for title, values in (("set", declared[name].get("device", {}).get("properties", {})),
-                              ("channels（チャンネルごと）", channels.get("additionalProperties", {}).get("properties", {}))):
-            if values:
-                print(f"  {title}:")
-            for item, schema in values.items():
-                note = "（照合だけ）" if schema.get("readOnly") else "（読み戻せない）" if schema.get("writeOnly") else ""
-                print(f"    {item}: {value_range(schema)}  {schema.get('description', '')}{note}")
+                              ("channels", channels.get("additionalProperties", {}).get("properties", {}))):
+            print_items(f"{title} に書く項目", {key: item for key, item in values.items() if not item.get("readOnly")})
+            print_items(f"{title} の照合だけの項目（機器には書かない）",
+                        {key: item for key, item in values.items() if item.get("readOnly")})
     return 0
 
 
+def print_items(title, values):
+    if not values:
+        return
+    print(f"\n  {title}")
+    ranges = {name: value_range(schema) for name, schema in values.items()}
+    first, second = max(map(width, values)), max(map(width, ranges.values()))
+    for name, schema in values.items():
+        note = "（読み戻せない）" if schema.get("writeOnly") else ""
+        note = "（足し算で組み合わせる）" if "x-bits" in schema else note
+        print(f"    {pad(name, first)}  {pad(ranges[name], second)}  {schema.get('description', '')}{note}")
+        for value, meaning in (schema.get("x-bits") or schema.get("x-choices") or {}).items():
+            print(" " * (first + second + 10) + f"{value} = {meaning}")
+
+
+def width(text):
+    """端末での表示幅。全角の文字は2桁と数える。"""
+    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
+
+
+def pad(text, columns):
+    return text + " " * (columns - width(text))
+
+
 def value_range(schema):
-    """"整数 0〜7" のような、書ける値の短い説明。"""
+    """"0-7" のような、書ける値の短い説明。"""
     if "enum" in schema:
         return " / ".join(show(value) for value in schema["enum"])
-    names = {"integer": "整数", "number": "数値", "string": "文字列", "boolean": "true / false", "null": "null"}
     types = schema.get("type", "")
     if types == "array":
         return f"[{value_range(schema['items'])}, ...]"
-    text = "か ".join(names.get(name, name) for name in (types if isinstance(types, list) else [types]))
     if "minimum" in schema and "maximum" in schema:
-        text += f" {schema['minimum']}〜{schema['maximum']}"
-    return text
+        return f"{schema['minimum']}-{schema['maximum']}"
+    names = {"integer": "整数", "number": "数値", "string": "文字列", "boolean": "true / false"}
+    return " / ".join(names.get(name, name) for name in (types if isinstance(types, list) else [types]))
 
 
 FIXED = {"node_id", "device_plugin", "device_instances", "management_plugins"}

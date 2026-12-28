@@ -207,6 +207,9 @@ def test_register_refuses_another_node_and_a_second_kind(nodes, run):  # noqa: F
 def test_items_lists_what_can_be_written(capsys):
     assert metis_config.main(["items"]) == 0
     output = capsys.readouterr().out
-    assert all(f"plugin: {name}" in output for name in ("amaneq", "iseg", "rph034"))
-    assert "bypass: 整数 0〜7" in output and "voltage: 数値  設定電圧（V）（照合だけ）" in output
+    assert all(f"■ {name}" in output for name in ("amaneq", "iseg", "rph034"))
+    lines = output.splitlines()
+    bypass = next(index for index, line in enumerate(lines) if line.split()[:2] == ["bypass", "0-7"])
+    assert lines[bypass + 1].strip() == "1 = TDC delay"
+    assert output.index("照合だけの項目") < output.index("設定電圧（V）")
     assert metis_config.main(["items", "clock"]) == 2
