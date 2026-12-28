@@ -163,6 +163,22 @@ def test_three_kinds_of_device_through_the_root(nodes, run, monkeypatch):  # noq
         assert code == 2 and "TDC:tdc01: bypass: 9" in output
         assert not any(0x2040 <= address < 0x2100 for address, _ in boards["127.0.0.11"].mezzanine_writes)
 
+        # So does a value the schema allows but this board's TDC type (HR-TDC) cannot take.
+        for change in (("bypass: 2", "bypass: 6"), ("mask: []", "mask: [40]")):
+            code, output = run("apply", text.replace(*change), root)
+            assert code == 2 and "TDC:tdc01: " in output and "書けない値" in output, output
+        code, output = run("apply", text.replace("voltage_min: 0", "voltage_min: 2000"), root)
+        assert code == 2 and "HV:hv1: 1234567/0" in output
+        assert not any(0x2040 <= address < 0x2100 for address, _ in boards["127.0.0.11"].mezzanine_writes)
+
+        # The crate's password was changed: nothing can be read until the new one is applied.
+        crate.password = "secret2"
+        code, output = run("check", text, root, "--only", "HV:*")
+        assert code == 1 and "✗ HV:hv1" in output
+        monkeypatch.setenv("HV_PASSWORD", "secret2")
+        code, output = run("apply", text, root, "--only", "HV:*")
+        assert code == 0, output
+
         # One dead board does not stop the others.
         boards["127.0.0.11"].close()
         code, output = run("apply", text.replace("tot_max: 70000", "tot_max: 60000"), root)

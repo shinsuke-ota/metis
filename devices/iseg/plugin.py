@@ -272,7 +272,7 @@ class IsegDevice(BaseDevice):
     async def write_config(self, parameters):
         items, channels = self.config_changes(parameters)
         # Check every limit first, then write to the crate, then keep the settings METIS holds.
-        policies, trips = [], []
+        policies, trips, problems = [], [], []
         for name, values in channels.items():
             serial, _, channel = name.partition("/")
             target = {"serial": serial, "channel": channel}
@@ -281,8 +281,15 @@ class IsegDevice(BaseDevice):
             if "trip_action" in values:
                 trips.append({**target, "value": values.pop("trip_action")})
             if values:
-                self.channel_policy({**self.channels.get(f"{serial}:{channel}", {}), **values, **target})
+                try:
+                    self.channel_policy({**self.channels.get(f"{serial}:{channel}", {}), **values, **target})
+                except ValueError as error:
+                    problems.append(f"{name}: {error}")
                 policies.append({"targets": [target], "changes": values})
+        if parameters.get("validate"):
+            return {"errors": problems}
+        if problems:
+            raise ValueError("、".join(problems))
         wanted = {**self.config, **items}
         if wanted != self.config:
             if {"url", "username"} & items.keys() and "password" not in items:

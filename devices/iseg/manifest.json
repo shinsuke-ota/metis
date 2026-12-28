@@ -7,6 +7,7 @@
     "configure": {"description": "iCS2 の接続先・認証・CAN ラインを設定", "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "username": {"type": "string"}, "password": {"type": "string", "writeOnly": true}, "lines": {"type": "array", "items": {"type": "string", "enum": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}, "minItems": 1}}, "required": ["url"]}},
     "read_config": {"description": "一括設定の項目の現在値を機器から読む", "parameters": {"type": "object", "properties": {}, "required": []}},
     "write_config": {"description": "一括設定の項目を書く。使える項目はこのスキーマで宣言する（readOnly は照合だけ、writeOnly は読み戻せない、x-connection は接続先を決める項目）", "parameters": {"type": "object", "additionalProperties": false, "properties": {
+      "validate": {"description": "true なら書かずに、この機器に書けない値の一覧 errors を返す", "type": "boolean"},
       "device": {"type": "object", "additionalProperties": false, "properties": {
         "url": {"description": "iCS2 の WebSocket URL", "type": "string", "pattern": "^wss?://", "x-connection": true},
         "username": {"description": "ユーザー名", "type": "string", "x-connection": true},

@@ -227,6 +227,17 @@ class Device:
         where = f"{channel} " if channel else ""
         return f"{where}{name}: {'不明' if now is MISSING else show(now)} → {show(wanted)}{note}"
 
+    def problems(self, differences):
+        """この機器のファームウェアなどの都合で書けない値を、書く前に調べる。"""
+        device, channels = {}, {}
+        for channel, name, _, wanted in self.writable(differences):
+            (channels.setdefault(channel, {}) if channel else device)[name] = wanted
+        for name, value in self.wanted["device"].items():
+            if self.items[name].get("writeOnly") and not self.items[name].get("x-connection"):
+                device[name] = value
+        body = {key: values for key, values in (("device", device), ("channels", channels)) if values}
+        return self.operate("write_config", {**body, "validate": True})["errors"] if body else []
+
     def writable(self, differences):
         return [item for item in differences if not self.declaration(item[0], item[1]).get("readOnly")]
 
@@ -389,15 +400,25 @@ def find(base, wanted):
 
 def survey(devices, *, applying=False):
     """今の値を読んで違いを表示する。(違いのある機器の数, 失敗した数, 書く項目の数) を返す。"""
-    different, failed, writes = 0, 0, 0
-    for device, state in each(devices, Device.read).items():
-        if isinstance(state, DeviceError):
-            print(f"✗ {device.id}: {state}")
+    def look(device):
+        state = device.read()
+        differences = device.differences(state)
+        connecting = any(device.declaration(item[0], item[1]).get("x-connection") for item in differences)
+        problems = [] if connecting or state["error"] else device.problems(differences)
+        return state, differences, connecting, problems
+
+    different, failed, writes, wrong = 0, 0, 0, []
+    for device, result in each(devices, look).items():
+        if isinstance(result, DeviceError):
+            print(f"✗ {device.id}: {result}")
             failed += 1
             continue
-        differences = device.differences(state)
+        state, differences, connecting, problems = result
+        wrong += [f"{device.id}: {text}" for text in problems]
         writes += len(device.writable(differences))
-        connecting = any(device.declaration(item[0], item[1]).get("x-connection") for item in differences)
+        hidden = [name for name in device.wanted["device"] if device.items[name].get("writeOnly")]
+        # 保存済みのパスワードが違うと読めないので、読めない機器でも書く項目として数える
+        writes += len(hidden)
         for item in differences:
             print(f"≠ {device.id}  {device.describe(item)}")
         if connecting:
@@ -406,11 +427,11 @@ def survey(devices, *, applying=False):
             print(f"✗ {device.id}: {state['error']}")
             failed += 1
             continue
-        hidden = [name for name in device.wanted["device"] if device.items[name].get("writeOnly")]
         if hidden:
-            writes += len(hidden)
             print(f"? {device.id}  {', '.join(hidden)}: 読み戻せないので確認できません" + ("（毎回書きます）" if applying else ""))
         different += bool(differences)
+    if wrong:
+        raise ConfigError("\n  ".join(["この機器に書けない値があります。機器には何も書いていません。", *wrong]))
     return different, failed, writes
 
 

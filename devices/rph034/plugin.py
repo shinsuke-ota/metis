@@ -57,6 +57,8 @@ class RPH034Device(BaseDevice):
         items, channels = self.config_changes(parameters)
         if any(channel not in ("1", "2", "3", "4") for channel in channels):
             raise ValueError("チャンネルは 1〜4 で指定してください")
+        if parameters.get("validate"):
+            return {"errors": []}
         current = {"host": self.host, "port": self.port}
         if {**current, **items} != current:
             await self.operate("configure", {**current, **items})

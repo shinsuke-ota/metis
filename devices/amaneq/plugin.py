@@ -214,8 +214,30 @@ class AmaneqDevice(BaseDevice):
         result["device"]["mask"] = sorted(mask)
         return result
 
+    def mask_channels(self):
+        return [channel for first, _, _ in driver.mask_registers(self.slots(), self.main_inputs())
+                for channel in range(first, first + 32)] if self.slots() else []
+
+    def config_problems(self, items):
+        """What this board's TDC type cannot take: HR-TDC and LR-TDC differ in ranges and channels."""
+        slots, problems = self.slots(), []
+        if not slots:
+            return problems
+        for name in driver.TDC_REGISTERS:
+            if name in items:
+                try:
+                    driver.check_tdc_register(name, slots, items[name])
+                except ValueError as exc:
+                    problems.append(str(exc))
+        mask, available = items.get("mask", []), self.mask_channels()
+        if not isinstance(mask, list) or any(type(ch) is not int or ch not in available for ch in mask):
+            problems.append(f"mask に書けるチャンネルは {available[0]}〜{available[-1]} です")
+        return problems
+
     async def write_config(self, parameters):
         items, _ = self.config_changes(parameters)
+        if parameters.get("validate"):
+            return {"errors": self.config_problems(items)}
         connection = {"host": self.host, "mezzanine": self.mezzanine}
         wanted = {**connection, **{name: items[name] for name in connection if name in items}}
         if wanted != connection:
@@ -225,15 +247,15 @@ class AmaneqDevice(BaseDevice):
             if self.busy():
                 raise ValueError("HRTDC を初期化中です")
             await self.ready_for_config()
+            problems = self.config_problems(items)
+            if problems:
+                raise ValueError("、".join(problems))
         for name in registers:
             await self.operate("write_tdc_register", {"name": name, "value": items[name]})
         if "mask" in items:
             mask = items["mask"]
-            if not isinstance(mask, list):
-                raise ValueError("mask はチャンネルの一覧で指定してください")
-            available = [channel for first, _, _ in driver.mask_registers(self.slots(), self.main_inputs())
-                         for channel in range(first, first + 32)]
-            await self.operate("apply_mask", {"mask": mask, "unmask": [ch for ch in available if ch not in mask]})
+            await self.operate("apply_mask", {"mask": mask,
+                                              "unmask": [ch for ch in self.mask_channels() if ch not in mask]})
         if "scaler_interval" in items:
             await self.operate("set_scaler_interval", {"seconds": items["scaler_interval"]})
         return {"written": list(items)}
