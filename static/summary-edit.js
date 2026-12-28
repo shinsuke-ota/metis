@@ -180,7 +180,7 @@ export function createEditor({data, refresh, saved}) {
   }
 
   return {
-    active, message, panel,
+    active, busy, message, panel,
     preview: () => active.value ? {cards: page().cards} : null,
     buttons: () => active.value
       ? [button('取り消す', cancel, {disabled: busy.value}), button('保存する', save, {class: 'primary', disabled: busy.value})]

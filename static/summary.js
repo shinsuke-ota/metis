@@ -146,7 +146,8 @@ createApp({
           `METIS と通信できません。下の値は ${new Date(received.value).toLocaleTimeString('ja-JP')} のものです`) : null,
         editor.message.value ? h('p', {class: 'notice', role: 'alert'}, editor.message.value) : null,
         missing.value ? h('main', h('p', ['このページはありません。', h('a', {href: '/summary'}, '最初のページを開く')])) : null,
-        editing ? h('div', {class: 'editing'}, [main, editor.panel()]) : main,
+        // Nothing may change while a save is under way: it would be lost when the draft is dropped.
+        editing ? h('div', {class: 'editing', inert: editor.busy.value}, [main, editor.panel()]) : main,
       ];
     };
   },
