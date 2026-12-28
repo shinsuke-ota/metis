@@ -289,3 +289,37 @@ def test_auto_run_change_and_heartbeat_frames(daq, fake, redis_url, tmp_path):
         assert value["auto_run_enabled"] is False and value["hbf_devices"] == ["X:clockroot"]
     finally:
         again.stop()
+
+
+def test_device_parameters(daq, fake, redis_url):
+    fake("Sampler=2")
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}})
+    # Parameters live in their own database, as in nestdaq's mq-param.sh (db 2).
+    assert operate(daq, "configure", parameters_url=redis_url + "/2")[0] == 200
+    redis_cli(redis_url, "-n", "2", "hset", "parameters:Sampler", "rate", "2")
+    redis_cli(redis_url, "-n", "2", "config", "set", "notify-keyspace-events", "")
+    value = wait_for(lambda: (lambda v: v if v["parameters"] else None)(monitor(daq)))
+    assert value["parameters"] == [{"name": "Sampler", "key": "parameters:Sampler", "type": "hash",
+                                    "fields": {"rate": "2"}, "value": None}]
+    assert value["parameter_notifications"] is False
+
+    status, body = operate(daq, "set_parameter", name="Sampler-1", field="text", value="Hello")
+    assert status == 200 and body["created"] and body["key"] == "parameters:Sampler-1"
+    assert redis_cli(redis_url, "-n", "2", "hget", "parameters:Sampler-1", "text") == "Hello"
+    assert operate(daq, "set_parameter", name="Sampler-1", field="password", value="Hunter2!")[0] == 200
+    assert operate(daq, "set_parameter", name="bad name", field="x", value="1")[0] == 400
+    assert operate(daq, "set_parameter", name="Sampler", field="has space", value="1")[0] == 400
+    shown = next(entry for entry in monitor(daq)["parameters"] if entry["name"] == "Sampler-1")
+    assert shown["fields"] == {"password": "***", "text": "Hello"}
+    log = http("GET", daq.url + "/api/operation-log?limit=50")[1]
+    assert "Hunter2!" not in json.dumps(log)
+    assert any(entry["detail"] == "HSET parameters:Sampler-1 text Hello" for entry in log)
+
+    status, body = operate(daq, "enable_keyspace_notifications")
+    assert status == 200 and body["notifications"] is True
+    assert "K" in redis_cli(redis_url, "-n", "2", "config", "get", "notify-keyspace-events")
+    assert operate(daq, "delete_parameter", name="Sampler-1", field="text")[0] == 200
+    assert operate(daq, "delete_parameter", name="Sampler-1", field="text")[0] == 400
+    redis_cli(redis_url, "-n", "2", "set", "parameters:Plain", "a")
+    status, body = operate(daq, "set_parameter", name="Plain", field="x", value="1")
+    assert status == 400 and "ハッシュ" in body["detail"]  # only hashes are edited

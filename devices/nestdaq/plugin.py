@@ -66,6 +66,7 @@ class NestDAQDevice(BaseDevice):
         super().__init__(__file__)
         self.registry_url = "redis://127.0.0.1:6379/0"
         self.metrics_url = "redis://127.0.0.1:6379/1"
+        self.parameters_url = ""  # Redis of parameters:* (parameter-config-uri); empty = registry_url
         self.separator = ":"
         self.step_timeout = 60.0
         self.auto_increment = True
@@ -91,6 +92,10 @@ class NestDAQDevice(BaseDevice):
                          "daq_error_status": "", "run_start_unix_time": "", "hooks": dict.fromkeys(HOOKS, "")}
         self.metrics = {}
         self.topology = {"endpoints": [], "links": []}
+        self.parameters = []
+        self.parameter_notifications = None
+        self.parameters_error = ""
+        self.parameters_client = None
         self.online = False
         self.error = ""
         self.metrics_error = ""
@@ -107,6 +112,7 @@ class NestDAQDevice(BaseDevice):
 
     def settings(self):
         return {"registry_url": self.registry_url, "metrics_url": self.metrics_url,
+                "parameters_url": self.parameters_url,
                 "separator": self.separator, "step_timeout": self.step_timeout,
                 "auto_increment": self.auto_increment, "hook_timeout": self.hook_timeout,
                 "stop_to_idle": self.stop_to_idle, "snapshot_devices": self.snapshot_devices,
@@ -117,6 +123,7 @@ class NestDAQDevice(BaseDevice):
     def restore_settings(self, settings):
         self.registry_url = settings.get("registry_url", self.registry_url)
         self.metrics_url = settings.get("metrics_url", self.metrics_url)
+        self.parameters_url = settings.get("parameters_url", self.parameters_url)
         self.separator = settings.get("separator", self.separator)
         self.step_timeout = float(settings.get("step_timeout", self.step_timeout))
         self.auto_increment = bool(settings.get("auto_increment", self.auto_increment))
@@ -160,11 +167,30 @@ class NestDAQDevice(BaseDevice):
                 socket_timeout=POLL_TIMEOUT, socket_connect_timeout=POLL_TIMEOUT)
         return self.metrics_client
 
+    def parameters_redis(self):
+        if not self.parameters_url:
+            return self.client()
+        if self.parameters_client is None:
+            self.parameters_client = aioredis.Redis.from_url(
+                model.normalise_url(self.parameters_url), decode_responses=True,
+                socket_timeout=POLL_TIMEOUT, socket_connect_timeout=POLL_TIMEOUT)
+        return self.parameters_client
+
+    async def read_parameters(self):
+        try:
+            client = self.parameters_redis()
+            self.parameters = await asyncio.wait_for(model.read_parameters(client, self.separator), POLL_TIMEOUT)
+            self.parameter_notifications = await asyncio.wait_for(model.keyspace_notifications(client), POLL_TIMEOUT)
+            self.parameters_error = ""
+        except (RedisError, OSError, ConnectionError, asyncio.TimeoutError) as exc:
+            self.parameters, self.parameter_notifications = [], None
+            self.parameters_error = f"パラメータを読めません: {exc or type(exc).__name__}"
+
     async def drop_clients(self):
-        for client in (self.registry, self.metrics_client):
+        for client in (self.registry, self.metrics_client, self.parameters_client):
             if client is not None:
                 await client.aclose()
-        self.registry = self.metrics_client = None
+        self.registry = self.metrics_client = self.parameters_client = None
 
     async def close(self):
         for task in (self.poll_task, self.job_task):
@@ -187,6 +213,7 @@ class NestDAQDevice(BaseDevice):
             self.run_info = await asyncio.wait_for(model.read_run_info(client), POLL_TIMEOUT)
             if self.ticks % TOPOLOGY_EVERY == 1 or not self.online:
                 self.topology = await asyncio.wait_for(model.read_topology(client, self.separator), POLL_TIMEOUT)
+                await self.read_parameters()
             self.online, self.error = True, ""
             self.check_auto_run()
         except (RedisError, OSError, ConnectionError, asyncio.TimeoutError) as exc:
@@ -274,6 +301,9 @@ class NestDAQDevice(BaseDevice):
     async def op_configure(self, parameters):
         registry_url = parameters.get("registry_url", self.registry_url)
         metrics_url = parameters.get("metrics_url", self.metrics_url)
+        parameters_url = parameters.get("parameters_url", self.parameters_url)
+        if parameters_url == operation_log.mask_text(self.parameters_url):
+            parameters_url = self.parameters_url
         # The screen only sees URLs with the password masked; sending one back unchanged keeps the password.
         if registry_url == operation_log.mask_text(self.registry_url):
             registry_url = self.registry_url
@@ -282,7 +312,8 @@ class NestDAQDevice(BaseDevice):
         separator = parameters.get("separator", self.separator)
         step_timeout = parameters.get("step_timeout", self.step_timeout)
         auto_increment = parameters.get("auto_increment", self.auto_increment)
-        for value, label in ((registry_url, "registry_url"), (metrics_url, "metrics_url")):
+        for value, label in ((registry_url, "registry_url"), (metrics_url, "metrics_url"),
+                             (parameters_url, "parameters_url")):
             if not isinstance(value, str) or len(value) > 300:
                 raise ValueError(f"{label} は文字列で指定してください")
             if value.strip() and not model.normalise_url(value).startswith(("redis://", "rediss://", "unix://")):
@@ -328,6 +359,7 @@ class NestDAQDevice(BaseDevice):
             return self.settings()
         await self.drop_clients()
         self.registry_url, self.metrics_url = registry_url.strip(), metrics_url.strip()
+        self.parameters_url = parameters_url.strip()
         self.separator, self.step_timeout, self.auto_increment = separator, float(step_timeout), auto_increment
         self.hook_timeout, self.stop_to_idle = float(hook_timeout), stop_to_idle
         self.snapshot_devices, self.hbf_devices = snapshot_devices, hbf_devices
@@ -465,6 +497,45 @@ class NestDAQDevice(BaseDevice):
         await self.note("topology", f"DEL {key}")
         self.topology = await model.read_topology(self.client(), self.separator)
         return {"key": key, "deleted": True}
+
+    # ----- device parameters -----
+
+    async def op_set_parameter(self, parameters):
+        key = model.parameter_key(parameters.get("name"), self.separator)
+        field = model.check_field(parameters.get("field"))
+        value = parameters.get("value")
+        if isinstance(value, bool) or type(value) in (int, float):
+            value = str(value).lower() if isinstance(value, bool) else str(value)
+        if not isinstance(value, str) or len(value) > 10000 or "\0" in value:
+            raise ValueError("値は 10000 文字までの文字列で指定してください")
+        client = self.parameters_redis()
+        if await client.type(key) not in ("hash", "none"):
+            raise ValueError(f"{key} はハッシュではないため、この画面では編集できません")
+        previous = await client.hget(key, field)
+        await client.hset(key, field, value)
+        shown = operation_log.redact({"field": field, "value": value})["value"]
+        await self.note("parameter", f"HSET {key} {field} {shown}",
+                        parameters={"name": parameters["name"], "field": field})
+        await self.read_parameters()
+        return {"key": key, "field": field, "created": previous is None,
+                "notifications": self.parameter_notifications}
+
+    async def op_delete_parameter(self, parameters):
+        key = model.parameter_key(parameters.get("name"), self.separator)
+        field = model.check_field(parameters.get("field"))
+        if not await self.parameters_redis().hdel(key, field):
+            raise ValueError(f"{key} に {field} はありません")
+        await self.note("parameter", f"HDEL {key} {field}", parameters={"name": parameters["name"], "field": field})
+        await self.read_parameters()
+        return {"key": key, "field": field, "deleted": True}
+
+    async def op_enable_keyspace_notifications(self, parameters):
+        """CONFIG SET notify-keyspace-events AKE, as daq-webctl does at start-up."""
+        client = self.parameters_redis()
+        await client.config_set("notify-keyspace-events", "AKE")
+        await self.note("parameter", "CONFIG SET notify-keyspace-events AKE")
+        await self.read_parameters()
+        return {"notifications": self.parameter_notifications}
 
     def targets(self, parameters, allow_instances=True):
         services = parameters.get("services", ["all"])
@@ -752,6 +823,9 @@ class NestDAQDevice(BaseDevice):
         return {"nestdaq": {
             "online": self.online, "error": self.error, "metrics_error": self.metrics_error,
             "registry_url": operation_log.mask_text(self.registry_url),
+            "parameters_url": operation_log.mask_text(self.parameters_url),
+            "parameters": operation_log.redact_parameters(self.parameters),
+            "parameter_notifications": self.parameter_notifications, "parameters_error": self.parameters_error,
             "metrics_url": operation_log.mask_text(self.metrics_url),
             "separator": self.separator, "step_timeout": self.step_timeout,
             "auto_increment": self.auto_increment, "polled_at": self.polled_at,

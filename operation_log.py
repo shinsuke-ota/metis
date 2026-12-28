@@ -63,6 +63,10 @@ def mask_text(text):
 
 def redact(value, hidden=frozenset()):
     """A copy of value with secret parameters replaced by "***" and URL passwords masked."""
+    if isinstance(value, dict) and isinstance(value.get("field"), str) and SECRET_NAME.search(value["field"]) \
+            and value.get("value") not in ("", None):
+        # {"field": "password", "value": ...}: a key/value pair passed as data (e.g. NestDAQ parameters)
+        value = {**value, "value": MASK}
     if isinstance(value, dict):
         return {key: (MASK if value[key] not in ("", None) else value[key])
                 if isinstance(key, str) and (key in hidden or SECRET_NAME.search(key))
@@ -133,6 +137,12 @@ def query(limit=100, device_id=None, since=None):
         entry["parameters"] = redact(json.loads(entry["parameters"]))
         entry["detail"] = mask_text(entry["detail"])
     return entries
+
+
+def redact_parameters(entries):
+    """NestDAQ parameter hashes for display: fields named like secrets are masked."""
+    return [{**entry, "fields": {field: MASK if SECRET_NAME.search(field) and value else mask_text(value)
+                                 for field, value in entry["fields"].items()}} for entry in entries]
 
 
 def scrub(path=None):

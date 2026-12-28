@@ -177,6 +177,62 @@ async def read_topology(client, sep=":"):
     return {"endpoints": endpoints, "links": links}
 
 
+# Device parameters (nestdaq plugins/ParameterConfigPlugin): every FairMQ process reads the hash
+# parameters:<Service> (shared by Service-0, Service-1, …) and then parameters:<instance id>, plus any
+# parameters:<id>:<sub> keys, into its properties. It re-reads them on a Redis keyspace notification of
+# its two hashes, which needs notify-keyspace-events (daq-webctl sets "AKE"). Most devices only look at
+# their properties in InitTask, so a change is used from the next INIT TASK.
+PARAMETERS = "parameters"
+FIELD = re.compile(r"[^\s]{1,200}")
+MAX_PARAMETER_KEYS = 500
+
+
+async def read_parameters(client, sep=":"):
+    """[{name, key, type, fields}] for every parameters:* key; non-hash keys are listed read-only."""
+    keys = (await scan(client, join(PARAMETERS, "*", sep=sep)))[:MAX_PARAMETER_KEYS]
+    pipe = client.pipeline(transaction=False)
+    for key in keys:
+        pipe.type(key)
+    types = await pipe.execute() if keys else []
+    pipe = client.pipeline(transaction=False)
+    for key, kind in zip(keys, types):
+        if kind == "hash":
+            pipe.hgetall(key)
+        elif kind == "string":
+            pipe.get(key)
+        else:
+            pipe.echo("")
+    values = await pipe.execute() if keys else []
+    result = []
+    for key, kind, value in zip(keys, types, values):
+        name = key[len(join(PARAMETERS, "", sep=sep)):]
+        result.append({"name": name, "key": key, "type": kind,
+                       "fields": dict(sorted(value.items())) if kind == "hash" else {},
+                       "value": value if kind == "string" else None})
+    return result
+
+
+async def keyspace_notifications(client):
+    """True/False whether hash changes reach the processes, or None if CONFIG GET is not allowed."""
+    try:
+        config = await client.config_get("notify-keyspace-events")
+    except Exception:  # CONFIG may be renamed or disabled on a shared server
+        return None
+    flags = next(iter(config.values()), "") if config else ""
+    return "K" in flags and ("A" in flags or "h" in flags)
+
+
+def parameter_key(name, sep=":"):
+    check_name(name, "パラメータの対象（サービス名かインスタンス ID）")
+    return join(PARAMETERS, name, sep=sep)
+
+
+def check_field(field):
+    if not isinstance(field, str) or not FIELD.fullmatch(field):
+        raise ValueError("フィールド名は空白を含まない 1〜200 文字で指定してください")
+    return field
+
+
 def endpoint_key(service, channel, sep=":"):
     return join(TOP, "topology", "endpoint", check_name(service, "サービス名"),
                 check_name(channel, "チャネル名"), sep=sep)

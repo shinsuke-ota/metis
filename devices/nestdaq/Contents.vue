@@ -65,6 +65,46 @@ function saveHbf() {
     () => 'heartbeat frame を切り替える機器を保存しました。')
     .then(result => { if (result) hbfDraft.value = null; });
 }
+const parameterDraft = ref({ name: '', field: '', value: '' });
+const parameterEdits = ref({});
+const parameterTargets = computed(() => {
+  const names = new Set();
+  for (const s of services.value) { names.add(s.service); for (const i of s.instances) names.add(i.instance); }
+  for (const p of data.value.parameters ?? []) if (p.type === 'hash') names.add(p.name);
+  return [...names].sort();
+});
+function affected(name) {
+  return services.value.flatMap(s => s.instances.filter(i => s.service === name || i.instance === name));
+}
+// When a parameter change is actually used: the process takes it in at once through the keyspace
+// notification, but most devices read their properties only in InitTask.
+function reflection(name) {
+  if (data.value.parameter_notifications === false) return { level: 'warn', text: 'keyspace 通知が無効のため、プロセスを再起動するまで取り込まれません' };
+  const states = new Set(affected(name).map(i => i.state));
+  if (!states.size) return { level: 'info', text: '該当プロセスなし（次に起動したときに読み込みます）' };
+  if (states.has('READY') || states.has('RUNNING')) {
+    return data.value.stop_to_idle
+      ? { level: 'info', text: '今のランを停止した後、次のラン開始（INIT TASK）から' }
+      : { level: 'warn', text: '停止後も READY のまま INIT TASK を通らないため、RESET TASK を経るまで使われません' };
+  }
+  return { level: 'ok', text: '次のラン開始（INIT TASK）から' };
+}
+function setParameter(name, field, value) {
+  run('set_parameter', { name, field, value }, r => `${r.key} の ${r.field} を${r.created ? '追加' : '変更'}しました。${reflection(name).text}使われます。`)
+    .then(result => {
+      if (!result) return;
+      delete parameterEdits.value[`${name}\u0000${field}`];
+      if (name === parameterDraft.value.name && field === parameterDraft.value.field) parameterDraft.value = { name, field: '', value: '' };
+    });
+}
+function deleteParameter(name, field) {
+  if (!confirm(`parameters:${name} の ${field} を削除しますか？（プロセスに取り込み済みの値は再起動まで残ります）`)) return;
+  run('delete_parameter', { name, field }, r => `${r.key} の ${r.field} を削除しました。`);
+}
+function enableNotifications() {
+  if (!confirm('パラメータ用 Redis の notify-keyspace-events を AKE にしますか？（daq-webctl と同じ設定です）')) return;
+  run('enable_keyspace_notifications', {}, r => r.notifications ? 'keyspace 通知を有効にしました。' : '設定しましたが、通知の有効を確認できません。');
+}
 const instanceCount = computed(() => services.value.reduce((n, s) => n + s.instances.length, 0));
 
 function serviceState(name) {
@@ -209,6 +249,7 @@ async function showSnapshot(entry) {
 
 function openSettings() {
   settings.value = { registry_url: data.value.registry_url ?? '', metrics_url: data.value.metrics_url ?? '',
+    parameters_url: data.value.parameters_url ?? '',
     separator: data.value.separator ?? ':', step_timeout: data.value.step_timeout ?? 60,
     auto_increment: data.value.auto_increment ?? true, hook_timeout: data.value.hook_timeout ?? 60,
     stop_to_idle: data.value.stop_to_idle ?? true };
@@ -441,6 +482,47 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
       </details>
     </section>
 
+    <section aria-label="デバイスパラメータ">
+      <details>
+        <summary>デバイスパラメータ（parameters:* · {{ (data.parameters ?? []).length }} 件）</summary>
+        <p>各プロセスは起動時に Redis の parameters:&lt;サービス名&gt;（全インスタンス共通）と parameters:&lt;インスタンス ID&gt;（個別、こちらが優先）を読み込みます。
+          変更は keyspace 通知ですぐプロセスに取り込まれますが、多くのデバイスは INIT TASK で値を読むため、実際に使われるのは次の INIT TASK からです。反映の時期は各行の「反映」に出します。
+          Redis: {{ data.parameters_url || data.registry_url }}</p>
+        <p v-if="data.parameters_error" class="nestdaq-error">{{ data.parameters_error }}</p>
+        <p v-if="data.parameter_notifications === false" class="nestdaq-error">
+          notify-keyspace-events が無効です。このままでは変更がプロセスの再起動まで取り込まれません。
+          <button type="button" :disabled="!online || busy" @click="enableNotifications">有効にする（AKE）</button></p>
+        <p v-else-if="data.parameter_notifications == null && !data.parameters_error">keyspace 通知の設定を確認できません（CONFIG が使えない Redis）。</p>
+        <table v-if="(data.parameters ?? []).length">
+          <thead><tr><th>対象</th><th>フィールド</th><th>値</th><th>反映</th><th></th></tr></thead>
+          <tbody>
+            <template v-for="entry in data.parameters" :key="entry.key">
+              <tr v-if="entry.type !== 'hash'">
+                <td>{{ entry.name }}</td><td colspan="4">{{ entry.type }} 型のキーです（この画面では編集できません）{{ entry.value != null ? ': ' + entry.value : '' }}</td>
+              </tr>
+              <tr v-for="(value, field) in entry.fields" v-else :key="entry.key + field">
+                <td>{{ entry.name }}</td><td><code>{{ field }}</code></td>
+                <td><input :value="parameterEdits[entry.name + '\u0000' + field] ?? value" size="18"
+                           @input="parameterEdits[entry.name + '\u0000' + field] = $event.target.value"></td>
+                <td :data-level="reflection(entry.name).level" style="white-space:normal;font-size:.85em">{{ reflection(entry.name).text }}</td>
+                <td><button type="button" :disabled="!online || busy || (parameterEdits[entry.name + '\u0000' + field] ?? value) === value"
+                            @click="setParameter(entry.name, field, parameterEdits[entry.name + '\u0000' + field])">変更</button>
+                  <button type="button" :disabled="!online || busy" @click="deleteParameter(entry.name, field)">削除</button></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        <form class="nestdaq-row" @submit.prevent="setParameter(parameterDraft.name, parameterDraft.field, parameterDraft.value)">
+          <input v-model.trim="parameterDraft.name" list="nestdaq-parameter-targets" placeholder="サービス名 / インスタンス ID" size="22" required>
+          <datalist id="nestdaq-parameter-targets"><option v-for="n in parameterTargets" :key="n" :value="n"></option></datalist>
+          <input v-model.trim="parameterDraft.field" placeholder="フィールド" size="14" required>
+          <input v-model="parameterDraft.value" placeholder="値" size="18">
+          <button type="submit" :disabled="!online || busy || !parameterDraft.name || !parameterDraft.field">追加・変更</button>
+          <span v-if="parameterDraft.name" style="font-size:.85em">反映: {{ reflection(parameterDraft.name).text }}</span>
+        </form>
+      </details>
+    </section>
+
     <section aria-label="開始・停止の前後に実行するスクリプト">
       <details>
         <summary>開始・停止の前後に実行するスクリプト</summary>
@@ -527,6 +609,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
       <form @submit.prevent="saveSettings">
         <label>daq_service の Redis<input v-model="settings.registry_url" required placeholder="redis://127.0.0.1:6379/0"></label>
         <label>メトリクスの Redis（空欄で読まない）<input v-model="settings.metrics_url" placeholder="redis://127.0.0.1:6379/1"></label>
+        <label>パラメータの Redis（空欄で上と同じ daq_service の Redis）<input v-model="settings.parameters_url" placeholder="redis://127.0.0.1:6379/2"></label>
         <label>区切り文字<input v-model="settings.separator" maxlength="3" size="3"></label>
         <label>各段階の待ち時間（秒）<input v-model="settings.step_timeout" type="number" min="1" max="3600"></label>
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.auto_increment" type="checkbox"> 停止後にラン番号を 1 増やす</label>

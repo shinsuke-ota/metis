@@ -52,3 +52,6 @@
 .nestdaq{box-sizing:border-box;max-width:100%;min-width:0}
 .nestdaq section{min-width:0;overflow-x:auto}
 .nestdaq-job strong{font-size:1rem}
+
+.nestdaq td[data-level="warn"] { color: #b3261e; }
+.nestdaq td[data-level="ok"] { color: #1e6b34; }

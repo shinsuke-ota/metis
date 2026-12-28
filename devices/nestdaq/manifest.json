@@ -24,7 +24,9 @@
           },
           "hbf_devices": {
             "type": "array",
-            "items": {"type": "string"},
+            "items": {
+              "type": "string"
+            },
             "description": "ラン開始（RUN の後）に heartbeat frame を ON、停止（STOP の前）に OFF にする AMANEQ（\"ノード ID:インスタンス ID\"、通常はクロック網の root）"
           },
           "auto_run_enabled": {
@@ -80,6 +82,10 @@
               ]
             },
             "description": "記録する段階"
+          },
+          "parameters_url": {
+            "type": "string",
+            "description": "デバイスパラメータ（parameters:*）の Redis（parameter-config-uri、空欄で registry_url と同じ）"
           }
         },
         "required": []
@@ -379,6 +385,54 @@
           "to_service",
           "to_channel"
         ]
+      }
+    },
+    "set_parameter": {
+      "description": "デバイスパラメータを設定（HSET parameters:<name> <field> <value>）。name はサービス名（全インスタンス共通）かインスタンス ID。プロセスは keyspace 通知で取り込み、多くのデバイスは次の INIT TASK から使う",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "field",
+          "value"
+        ]
+      }
+    },
+    "delete_parameter": {
+      "description": "デバイスパラメータを削除（HDEL）。プロセスに設定済みの値は再起動まで残る",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "field"
+        ]
+      }
+    },
+    "enable_keyspace_notifications": {
+      "description": "パラメータ用 Redis の notify-keyspace-events を AKE にする（daq-webctl と同じ）。これがないとパラメータの変更はプロセスの再起動まで取り込まれない",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
       }
     }
   }
