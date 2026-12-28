@@ -27,6 +27,7 @@ from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from monitor_history import SQLiteMonitorHistory, sample_identity
+from summary_page import Summary
 
 ROOT = Path(__file__).resolve().parent
 METIS_VERSION = "0.1.0"
@@ -243,6 +244,7 @@ class Node:
         self.bind_plugin_services(self.devices)
         self.child_states = {}  # direct child ID -> last state and connection flag
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
+        self.summary = Summary()
 
     def bind_plugin_services(self, devices):
         plugins = registrations(self.config)
@@ -833,6 +835,7 @@ async def lifespan(app):
     async def tick():
         while True:
             await node.publish_monitors()
+            node.summary.observe(node)
             await asyncio.sleep(1)
     tasks = [asyncio.create_task(tick())]
     await node.update_state()
@@ -861,6 +864,16 @@ app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 async def index():
     page = (ROOT / "static/index.html").read_text(encoding="utf-8")
     return HTMLResponse(page.replace("__METIS_VERSION__", METIS_VERSION))
+
+
+@app.get("/summary")
+async def summary_page():
+    return FileResponse(ROOT / "static/summary.html")
+
+
+@app.get("/api/summary")
+async def get_summary():
+    return node.summary.payload(node)
 
 
 @app.get("/setup")
