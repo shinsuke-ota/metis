@@ -10,8 +10,10 @@ from collections import Counter
 from time import time
 
 from devices.registry import PLUGINS
-from devices.summary import card, device_cell, row, state_cell, table, worst
+from devices.summary import Options, card, device_cell, row, state_cell, table, text, worst
+from summary_layout import CardLayout
 
+NODES = "nodes"  # the source name of the card listing the nodes
 LOG = logging.getLogger(__name__)
 PROBLEM_ORDER = {"critical": 0, "warning": 1, "unknown": 2}
 STATE_TEXT = {"critical": "異常", "warning": "注意", "unknown": "状態が不明"}
@@ -106,8 +108,8 @@ class Summary:
         for device in devices:
             if device["connected"] and device["state"] in PROBLEM_ORDER:
                 found += [{"id": device["id"], "key": key, "state": state, "source": device["id"],
-                           "device_id": device["id"], "text": text}
-                          for key, state, text in self.explain(device)]
+                           "device_id": device["id"], "text": reason}
+                          for key, state, reason in self.explain(device)]
         return self.date(found, devices, nodes)
 
     def date(self, found, devices, nodes):
@@ -133,20 +135,61 @@ class Summary:
         except Exception:  # must never stop the node's monitoring loop
             LOG.exception("summary observation failed")
 
-    def cards(self, devices):
-        groups = {}
-        for device in devices:
-            groups.setdefault(device["plugin"], []).append(device)
+    @staticmethod
+    def automatic(devices):
+        """The cards of a page nobody arranged: every kind of device present, then the nodes."""
+        plugins = sorted({d["plugin"] for d in devices},
+                         key=lambda name: (getattr(MODULES.get(name), "ORDER", 100), str(name)))
+        return [CardLayout(source=str(name)) for name in [*plugins, NODES]]
+
+    @staticmethod
+    def members(layout, devices):
+        kind = [d for d in devices if d["plugin"] == layout.source]
+        return kind if layout.devices is None else [d for d in kind if d["id"] in layout.devices]
+
+    def cards(self, layouts, devices, nodes, reports):
+        """Drawable cards; "index" is the position of the layout entry each one came from."""
         result = []
-        for plugin in sorted(groups, key=lambda name: (getattr(MODULES.get(name), "ORDER", 100), str(name))):
-            members = groups[plugin]
-            build = getattr(MODULES.get(plugin), "cards", None)
-            try:
-                result += build(members) if build else [self.plain_card(plugin, members)]
-            except Exception:  # monitor values come from other nodes, possibly of another version
-                LOG.debug("summary cards of %s failed", plugin, exc_info=True)
-                result.append(self.plain_card(plugin, members))
+        for index, layout in enumerate(layouts):
+            if layout.source == NODES:
+                drawn = [self.node_card(nodes, devices, reports)]
+            else:
+                drawn = self.device_cards(layout, self.members(layout, devices))
+            for item in drawn:
+                result.append({**item, "index": index, "title": layout.title or item["title"],
+                               "width": layout.width or (2 if item["wide"] else 1)})
         return result
+
+    def device_cards(self, layout, members):
+        missing = sorted(set(layout.devices or ()) - {d["id"] for d in members})
+        note = [text(f"接続していない機器：{'、'.join(missing)}")] if missing else []
+        if not members:
+            return [{"title": layout.source, "subtitle": "", "wide": False, "state": "unknown", "device_id": None,
+                     "blocks": note or [text("機器がありません")]}]
+        build = getattr(MODULES.get(layout.source), "cards", None)
+        try:
+            drawn = build(members, Options(layout.options)) if build else [self.plain_card(layout.source, members)]
+        except Exception:  # monitor values come from other nodes, possibly of another version
+            LOG.debug("summary cards of %s failed", layout.source, exc_info=True)
+            drawn = [self.plain_card(layout.source, members)]
+        drawn[-1]["blocks"] += note
+        return drawn
+
+    def fields(self, layout, devices):
+        """What the editor offers for a card, as declared by its plugin."""
+        build = getattr(MODULES.get(layout.source), "options", None)
+        try:
+            return build(self.members(layout, devices)) if build else []
+        except Exception:
+            LOG.debug("summary options of %s failed", layout.source, exc_info=True)
+            return []
+
+    def sources(self, devices):
+        """Kinds of card that can be added now."""
+        titles = {layout.source: self.cards([layout], devices, {}, {})[0]["title"]
+                  for layout in self.automatic(devices)[:-1]}
+        return [*({"source": source, "title": title, "devices": [d["id"] for d in devices if d["plugin"] == source]}
+                  for source, title in titles.items()), {"source": NODES, "title": "ノード", "devices": []}]
 
     @staticmethod
     def plain_card(plugin, devices):
@@ -166,13 +209,20 @@ class Summary:
         return {"title": "ノード", "subtitle": f"{len(nodes)} 台", "wide": False, "state": worst(states),
                 "device_id": None, "blocks": [table(["ノード", "状態", ">機器"], rows)]}
 
-    def payload(self, node):
+    def payload(self, node, cards=None, editing=False):
+        """Everything the page draws. cards: a list of CardLayout, or None for the automatic ones."""
         devices = self.devices(node)
         nodes = self.nodes(node, devices)
         reports = self.reports(node, devices, nodes)
+        layouts = self.automatic(devices) if cards is None else cards
         counts = dict.fromkeys(("critical", "warning", "unknown", "healthy", "undefined"), 0)
         for device in devices:
             counts[device["state"] if device["state"] in counts else "unknown"] += 1
-        return {"now": time(), "node_id": node.node_id, "counts": counts, "total": len(devices),
-                "problems": self.problems(devices, nodes, reports),
-                "cards": [*self.cards(devices), self.node_card(nodes, devices, reports)]}
+        # Counts and problems always cover every device, whatever cards the page has.
+        result = {"now": time(), "node_id": node.node_id, "counts": counts, "total": len(devices),
+                  "problems": self.problems(devices, nodes, reports),
+                  "cards": self.cards(layouts, devices, nodes, reports)}
+        if editing:
+            result.update(layout=[layout.model_dump() for layout in layouts], sources=self.sources(devices),
+                          fields=[self.fields(layout, devices) for layout in layouts])
+        return result

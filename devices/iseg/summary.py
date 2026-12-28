@@ -1,5 +1,5 @@
 """iseg high voltage on the summary page: a tile per channel, or a row per group for many channels."""
-from devices.summary import card, number, row, state_cell, table, text
+from devices.summary import DEFAULTS, card, checks, number, row, state_cell, table, text
 
 from .plugin import read_quantity
 
@@ -58,6 +58,12 @@ def channels(device):
     return used or found
 
 
+def options(devices):
+    groups = {c["group"] for d in devices for c in channels(d)}
+    return [checks("items", "表示する項目", [("set", "設定電圧"), ("current", "電流")]),
+            checks("groups", "グループ", [(name, name or "未分類") for name in sorted(groups)])]
+
+
 def group_row(group, members):
     tripped = sum(c["tripped"] for c in members)
     states = {c["status"]["state"] for c in members}
@@ -68,10 +74,12 @@ def group_row(group, members):
             "stale": members[0]["stale"]}
 
 
-def cards(devices):
+def cards(devices, chosen=DEFAULTS):
+    notes = [i for i, key in enumerate(("set", "current")) if key not in chosen.hidden("items")]
     result = []
     for device in devices:
-        found = channels(device)
+        found = [{**c, "notes": [c["notes"][i] for i in notes]} for c in channels(device)
+                 if c["group"] not in chosen.hidden("groups")]
         shown, blocks = found, []
         if len(found) > MAX_TILES:
             groups = {}

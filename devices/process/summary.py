@@ -1,5 +1,5 @@
 """Programs started by METIS on the summary page."""
-from devices.summary import card, row, state_cell, table, text
+from devices.summary import DEFAULTS, card, checks, row, state_cell, table, text
 
 ORDER = 60
 
@@ -14,11 +14,21 @@ def program_state(program, connected):
     return state_cell("off", "停止")
 
 
-def cards(devices):
+def programs(devices):
+    return [(f"{d['id']}/{p['name']}", d, p) for d in devices
+            for p in (d["monitors"].get("processes") or {}).get("processes") or []]
+
+
+def options(devices):
+    return [checks("programs", "プログラム", [(key, f"{p.get('label') or p['name']}（{d['name']}）")
+                                         for key, d, p in programs(devices)])]
+
+
+def cards(devices, chosen=DEFAULTS):
     rows = [row([p.get("label") or p["name"], d["name"], program_state(p, d["connected"])], d)
-            for d in devices for p in (d["monitors"].get("processes") or {}).get("processes") or []]
+            for key, d, p in programs(devices) if key not in chosen.hidden("programs")]
     return [card("プロセス", devices, [table(["プログラム", "機器", "状態"], rows) if rows else
-                                   text("登録されたプログラムはありません")])]
+                                   text("表示するプログラムはありません")])]
 
 
 def problems(device):
