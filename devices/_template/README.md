@@ -19,3 +19,10 @@ The framework advertises this metadata upstream. Discover it with
 `GET /api/devices/{device_id}/operations` (also linked from `GET /api/devices` as
 `operations_url`). An omitted declaration is returned as `null`. Runtime
 requirements and validation remain in `operate()`.
+
+To support bulk configuration with `metis_config.py`, declare and handle two operations:
+
+- `read_config` (no parameters) returns `{"device": {item: value}, "channels": {channel: {item: value}}, "error": ""}` with values read from the hardware now. Leave out items that could not be read and set `error` when the device does not answer.
+- `write_config` takes `{"device": {...}, "channels": {...}}` with only the items to change. Its `parameters` schema is the declaration of the available items: describe them under `properties.device.properties` and `properties.channels.additionalProperties.properties`. Mark items that are only compared `"readOnly": true`, items that cannot be read back `"writeOnly": true`, and items that decide which hardware is addressed `"x-connection": true` (these are written first). `BaseDevice.config_changes(parameters)` rejects undeclared and read-only items.
+
+A device with an `initialize` operation that returns a job `{"id", "state"}` can be reset with `apply --initialize`; report that job as `job` in `read_config`. See `devices/rph034` for a small example.

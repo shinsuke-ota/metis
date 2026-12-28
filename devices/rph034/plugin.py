@@ -43,7 +43,33 @@ class RPH034Device(BaseDevice):
                 self.readings = []
                 self.error = f"RBCP 読み出し失敗: {exc}"
 
+    async def read_config(self):
+        """Current values of the bulk configuration items, read from the supply now."""
+        if self.host:
+            await self.poll()
+        channels = {str(channel): {"label": label} for channel, label in enumerate(self.labels, start=1)}
+        for channel, reading in enumerate(self.readings, start=1):
+            channels[str(channel)].update({key: reading[key] for key in ("set_voltage", "current_limit")})
+        return {"device": {"host": self.host, "port": self.port}, "channels": channels,
+                "error": self.error if self.host else "接続先が設定されていません"}
+
+    async def write_config(self, parameters):
+        items, channels = self.config_changes(parameters)
+        if any(channel not in ("1", "2", "3", "4") for channel in channels):
+            raise ValueError("チャンネルは 1〜4 で指定してください")
+        current = {"host": self.host, "port": self.port}
+        if {**current, **items} != current:
+            await self.operate("configure", {**current, **items})
+        for channel, values in channels.items():
+            if "label" in values:
+                await self.operate("set_label", {"channel": int(channel), "label": values["label"]})
+        return {"written": [*items, *channels]}
+
     async def operate(self, name, parameters):
+        if name == "read_config" and not parameters:
+            return await self.read_config()
+        if name == "write_config":
+            return await self.write_config(parameters)
         if name == "configure":
             host, port = parameters.get("host"), parameters.get("port")
             if not isinstance(host, str) or type(port) is not int or not 1 <= port <= 65535:

@@ -245,7 +245,60 @@ class IsegDevice(BaseDevice):
             raise ValueError("Missing channel number")
         return serial, channel
 
+    async def read_config(self):
+        """Current values of the bulk configuration items, read from the crate now."""
+        result = {"device": {key: self.config[key] for key in ("url", "username", "lines")}, "channels": {}, "error": ""}
+        if not self.config["url"]:
+            return {**result, "error": "接続先が設定されていません"}
+        await self.poll()
+        channels = {key.replace(":", "/"): dict(policy) for key, policy in self.channels.items()}
+        for (line, address, channel, name), item in self.values.items():
+            serial = self.values.get((line, address, "", "Status.serialNumber"), {}).get("v")
+            if not channel or serial is None:
+                continue
+            values = channels.setdefault(f"{serial}/{channel}", {"label": "", "group": "", **dict.fromkeys(LIMIT_FIELDS)})
+            try:
+                if name == "Setup.delayedTripAction":
+                    values["trip_action"] = int(item["v"])
+                elif name == "Status.on":
+                    values["output"] = str(item["v"]).lower() in ("1", "true")
+                for setpoint, quantity, unit in SETPOINTS.values():
+                    if name == setpoint:
+                        values[quantity] = read_quantity(item, unit)
+            except (ValueError, TypeError):
+                continue  # not reported in a usable form: left out, shown as unknown
+        return {**result, "channels": channels, "error": self.error}
+
+    async def write_config(self, parameters):
+        items, channels = self.config_changes(parameters)
+        # Check every limit first, then write to the crate, then keep the settings METIS holds.
+        policies, trips = [], []
+        for name, values in channels.items():
+            serial, _, channel = name.partition("/")
+            target = {"serial": serial, "channel": channel}
+            self.identity(target)
+            values = dict(values)
+            if "trip_action" in values:
+                trips.append({**target, "value": values.pop("trip_action")})
+            if values:
+                self.channel_policy({**self.channels.get(f"{serial}:{channel}", {}), **values, **target})
+                policies.append({"targets": [target], "changes": values})
+        wanted = {**self.config, **items}
+        if wanted != self.config:
+            if {"url", "username"} & items.keys() and "password" not in items:
+                wanted["password"] = ""  # configure keeps it only for the same server and user
+            await self.operate("configure", wanted)
+        for trip in trips:
+            await self.operate("set_trip_action", trip)
+        for policy in policies:
+            await self.operate("configure_channels", policy)
+        return {"written": [*items, *channels]}
+
     async def operate(self, name, parameters):
+        if name == "read_config" and not parameters:
+            return await self.read_config()
+        if name == "write_config":
+            return await self.write_config(parameters)
         async with self.lock:
             if self.closed:
                 raise ConnectionError("iseg plugin has been closed")

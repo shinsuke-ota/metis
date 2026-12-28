@@ -113,6 +113,50 @@ curl -X POST http://127.0.0.1:8000/api/devices/C1/operations \
 
 `devices/nestdaq` は NestDAQ の Redis に直接つなぎ、FairMQ プロセスの状態・メトリクス・ラン番号・トポロジーを監視し、ラン開始・停止、ラン番号の設定、トポロジー（エンドポイントとリンク）の編集を行います。`devices/process` は各ホストで `start_device.sh` などのプログラムを起動・停止します。詳しくは各ディレクトリの README を参照してください。依存パッケージ `redis` を `requirements.txt` に追加しています。
 
+## 一括設定
+
+`metis_config.py` は、多数の機器を1つの YAML ファイルでまとめて設定します。書き方はどの機種でも同じです（`examples/devices.yaml`）。
+
+```yaml
+- target: TDC                    # ノード（: なし）。register だけが使う
+  url: http://127.0.0.1:8001
+  set: {parent_ws: "ws://127.0.0.1:8000/ws/children"}
+
+- target: TDC:tdc[001-100]       # 機器。[001-100] で100台、{n} はその番号
+  plugin: amaneq
+  set:
+    host: 192.0.2.{n}
+    bypass: 2
+
+- target: TDC:tdc002             # 違う機器だけ、後から上書き
+  set:
+    mask: [3, 17]
+
+- target: HV:hv1
+  plugin: iseg
+  set: {url: "ws://192.0.2.210:8080", username: admin, password: "${ISEG_PASSWORD}"}
+  channels:
+    1234567/0-15: {voltage_min: 0, voltage_max: 1500}   # シリアル番号/チャンネル
+```
+
+```bash
+python metis_config.py register devices.yaml   # 担当ノードに機器を登録する
+python metis_config.py check devices.yaml      # 機器の値を読み、違うところを表示する（書かない）
+python metis_config.py apply devices.yaml      # 違いを表示し、確認のうえ、違うところだけを書く
+```
+
+- 照合と適用はルートノード（`--url`、既定は `http://127.0.0.1:8000`）の API だけを使うので、直接つなげない子ノードの機器にも届きます。登録はノードの設定を変えるので、`url` に書いた各ノードへ直接つなぎます。今ある登録は消しません。
+- 同じ項目を2回書くと、後の記述が優先です。書いていない項目は照合も変更もしません。AMANEQ の `mask` は、マスクするチャンネルをすべて書きます。
+- `${NAME}` は環境変数に置き換わります。パスワードはファイルに書かず、こちらを使ってください。
+- 項目名や値の誤りは、機器に書く前にまとめて表示して止まります。1台で通信に失敗しても、ほかの機器は続けます。自動の再試行はしません。
+- `apply --initialize` は、先に機器を初期化（AMANEQ はボードのリセット）します。指定しなければ初期化しません。測定中は使わないでください。
+- HV と低圧電源の設定電圧・電流、出力の ON/OFF は照合だけで、一括では書きません。RPH-034 の値はレジスタの生の値です。
+- 書き込み専用の項目（AMANEQ の `user_register`、iseg の `password`）は照合できないので、適用のたびに送ります。
+- 1つのノードで受け持てる台数には限りがあります。模擬の Str-HRTDC（メザニン1枚、更新周期1秒）では、1台あたりノードの CPU を約 4% 使いました。20台前後を超えるときは、`scaler_interval` を長くするか、ノードを分けてください。
+- `--only 'TDC:*'` で対象を絞り、`--yes` で確認を省きます。ファイル名を `-` にすると標準入力から読みます。同じ形の JSON を出力するスクリプトは `python make_devices.py | python metis_config.py apply - --yes` のように使えます。
+
+使える項目は、各プラグインの `manifest.json` の `write_config` で宣言します。`GET /api/devices/{device_id}/operations` でも見られます。新しい機種の対応方法は `devices/_template/README.md` を参照してください。
+
 ## 操作ログ
 
 各ノードは、自分の HTTP API が受けた操作（`kind: request`）と、自分の担当デバイスのプラグインが行った処理（`kind: action`）を、ノードの SQLite の `operation_log` 表に記録します。`GET /api/operation-log?limit=100&device_id=...&since=...` で新しい順に取得できます。操作者名はトップページの「操作者」欄に入力するとブラウザに保存され、各操作に付きます（API では本文の `operator` または `X-Metis-Operator` ヘッダー）。これは名乗りであって認証ではありません。記録は人が操作したノード（通常はルート）に、プラグインの処理はデバイスを担当するノードに残ります。

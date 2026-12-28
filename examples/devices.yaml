@@ -1,0 +1,47 @@
+# 一括設定の例。書き方は README の「一括設定」を参照。
+#   export ISEG_PASSWORD=...
+#   python metis_config.py check examples/devices.yaml
+
+# ノード（register で使う）
+- target: TDC
+  url: http://127.0.0.1:8001
+  set: {parent_ws: "ws://127.0.0.1:8000/ws/children"}
+- target: HV
+  url: http://127.0.0.1:8002
+  set: {parent_ws: "ws://127.0.0.1:8000/ws/children"}
+- target: LV
+  url: http://127.0.0.1:8003
+  set: {parent_ws: "ws://127.0.0.1:8000/ws/children"}
+
+# AMANEQ 100台。共通の値を書き、違う機器だけを後で上書きする
+- target: TDC:tdc[001-100]
+  plugin: amaneq
+  set:
+    host: 192.0.2.{n}
+    mezzanine: up
+    bypass: 2
+    mask: []
+- target: TDC:tdc002
+  set:
+    mask: [3, 17]
+
+# HV。チャンネルは「シリアル番号/チャンネル」
+- target: HV:hv1
+  plugin: iseg
+  set:
+    url: ws://192.0.2.210:8080
+    username: admin
+    password: ${ISEG_PASSWORD}
+    lines: ["0"]
+  channels:
+    1234567/0-15: {group: MWDC, voltage_min: 0, voltage_max: 1500, current_min: 0, current_max: 1.0e-4}
+
+# 低圧電源 8台
+- target: LV:rph[1-8]
+  plugin: rph034
+  set:
+    host: 192.0.2.20{n}
+    port: 4660
+- target: LV:rph1
+  channels:
+    1: {label: PMT 左}
