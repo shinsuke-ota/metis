@@ -66,7 +66,7 @@ class NestDAQDevice(BaseDevice):
         super().__init__(__file__)
         self.registry_url = "redis://127.0.0.1:6379/0"
         self.metrics_url = "redis://127.0.0.1:6379/1"
-        self.parameters_url = ""  # Redis of parameters:* (parameter-config-uri); empty = registry host, DB 2
+        self.parameters_url = ""  # Redis of parameters:* (parameter-config-uri); empty = registry_url
         self.separator = ":"
         self.step_timeout = 60.0
         self.auto_increment = True
@@ -167,18 +167,12 @@ class NestDAQDevice(BaseDevice):
                 socket_timeout=POLL_TIMEOUT, socket_connect_timeout=POLL_TIMEOUT)
         return self.metrics_client
 
-    def effective_parameters_url(self):
-        """The configured URL, or NestDAQ's default: the registry's server, DB 2.
-
-        start_device.sh passes --parameter-config-uri tcp://127.0.0.1:6379/2 and
-        mq-param.sh writes to the same DB, while the registry is DB 0.
-        """
-        return self.parameters_url or model.with_db(self.registry_url, model.PARAMETER_DB)
-
     def parameters_redis(self):
+        if not self.parameters_url:
+            return self.client()
         if self.parameters_client is None:
             self.parameters_client = aioredis.Redis.from_url(
-                model.normalise_url(self.effective_parameters_url()), decode_responses=True,
+                model.normalise_url(self.parameters_url), decode_responses=True,
                 socket_timeout=POLL_TIMEOUT, socket_connect_timeout=POLL_TIMEOUT)
         return self.parameters_client
 
@@ -877,7 +871,6 @@ class NestDAQDevice(BaseDevice):
             "online": self.online, "error": self.error, "metrics_error": self.metrics_error,
             "registry_url": operation_log.mask_text(self.registry_url),
             "parameters_url": operation_log.mask_text(self.parameters_url),
-            "parameters_url_effective": operation_log.mask_text(self.effective_parameters_url()),
             "parameters": operation_log.redact_parameters(self.parameters),
             "parameter_notifications": self.parameter_notifications, "parameters_error": self.parameters_error,
             "metrics_url": operation_log.mask_text(self.metrics_url),

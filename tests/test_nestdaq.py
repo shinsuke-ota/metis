@@ -294,16 +294,14 @@ def test_auto_run_change_and_heartbeat_frames(daq, fake, redis_url, tmp_path):
 def test_device_parameters(daq, fake, redis_url):
     fake("Sampler=2")
     wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}})
-    # Parameters live in their own database, as in nestdaq's mq-param.sh (db 2), which is
-    # where the plugin looks when no parameters_url is set.
-    redis_cli(redis_url, "hset", "parameters:Wrong", "db", "0")
+    # Parameters live in their own database, as in nestdaq's mq-param.sh (db 2).
+    assert operate(daq, "configure", parameters_url=redis_url + "/2")[0] == 200
     redis_cli(redis_url, "-n", "2", "hset", "parameters:Sampler", "rate", "2")
     redis_cli(redis_url, "-n", "2", "config", "set", "notify-keyspace-events", "")
     value = wait_for(lambda: (lambda v: v if v["parameters"] else None)(monitor(daq)))
     assert value["parameters"] == [{"name": "Sampler", "key": "parameters:Sampler", "type": "hash",
                                     "fields": {"rate": "2"}, "value": None}]
     assert value["parameter_notifications"] is False
-    assert value["parameters_url"] == "" and value["parameters_url_effective"].endswith("/2")
 
     status, body = operate(daq, "set_parameter", name="Sampler-1", field="text", value="Hello")
     assert status == 200 and body["created"] and body["key"] == "parameters:Sampler-1"
@@ -343,14 +341,3 @@ def test_reset_to_idle_after_a_failed_start(daq, fake):
     # one RESET DEVICE per instance that could take it; the stuck Sampler-1 got nothing
     assert sorted(p["instances"][0] for p in published if p["command"] == "RESET DEVICE") == \
         ["Sampler:Sampler-0", "Sink:Sink-0"]
-
-
-def test_parameter_db_url_keeps_the_server():
-    import redis
-    from devices.nestdaq.model import with_db
-    assert with_db("tcp://127.0.0.1:6379/0", 2) == "redis://127.0.0.1:6379/2"
-    # ?db= would override the path in redis-py, and a Unix socket keeps its path.
-    for url, expected in (("redis://h:6379?db=0&socket_timeout=3", {"host": "h", "db": 2, "socket_timeout": 3.0}),
-                          ("unix:///tmp/redis.sock?db=0", {"path": "/tmp/redis.sock", "db": 2})):
-        parsed = redis.connection.parse_url(with_db(url, 2))
-        assert {key: parsed[key] for key in expected} == expected

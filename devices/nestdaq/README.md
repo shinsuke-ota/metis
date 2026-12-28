@@ -88,6 +88,6 @@ AmQStrTdcSampler は InitTask で FEMInfo を STFBuilder へ送り終えるま�
 ## デバイスパラメータ
 
 `parameters:<サービス名>` と `parameters:<インスタンス ID>` のハッシュ（ParameterConfigPlugin が InitTask で読む値）を一覧・編集します。
-読み先は設定の「パラメータの Redis」です。空欄なら daq_service と同じサーバーの **DB 2** を読みます。
-これは nestdaq の `start_device.sh`（`--parameter-config-uri tcp://127.0.0.1:6379/2`）と `mq-param.sh` の既定に合わせたものです。
-別の場所を使っている場合は、プロセスに渡している `--parameter-config-uri` と同じ URL を設定してください。
+読み先は設定の「パラメータの Redis」です。プロセスに渡している `--parameter-config-uri` と同じ URL を入れてください。
+nestdaq の `start_device.sh` と `mq-param.sh` の既定は DB 2（`redis://127.0.0.1:6379/2`）です。
+空欄のときは daq_service の Redis（通常 DB 0）をそのまま読むので、既定の構成では一覧が空になります。

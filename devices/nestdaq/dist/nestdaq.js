@@ -810,7 +810,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       e("section", bl, [
         e("details", null, [
           e("summary", null, "デバイスパラメータ（parameters:* · " + a((s.value.parameters ?? []).length) + " 件）", 1),
-          e("p", null, "各プロセスは起動時に Redis の parameters:<サービス名>（全インスタンス共通）と parameters:<インスタンス ID>（個別、こちらが優先）を読み込みます。 変更は keyspace 通知ですぐプロセスに取り込まれますが、多くのデバイスは INIT TASK で値を読むため、実際に使われるのは次の INIT TASK からです。反映の時期は各行の「反映」に出します。 Redis: " + a(s.value.parameters_url_effective || s.value.parameters_url || s.value.registry_url), 1),
+          e("p", null, "各プロセスは起動時に Redis の parameters:<サービス名>（全インスタンス共通）と parameters:<インスタンス ID>（個別、こちらが優先）を読み込みます。 変更は keyspace 通知ですぐプロセスに取り込まれますが、多くのデバイスは INIT TASK で値を読むため、実際に使われるのは次の INIT TASK からです。反映の時期は各行の「反映」に出します。 Redis: " + a(s.value.parameters_url || s.value.registry_url), 1),
           s.value.parameters_error ? (o(), u("p", fl, a(s.value.parameters_error), 1)) : k("", !0),
           s.value.parameter_notifications === !1 ? (o(), u("p", _l, [
             l[62] || (l[62] = f(" notify-keyspace-events が無効です。このままでは変更がプロセスの再起動まで取り込まれません。 ", -1)),
@@ -1153,7 +1153,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ])
           ]),
           e("label", null, [
-            l[79] || (l[79] = f("パラメータの Redis（空欄なら daq_service と同じサーバーの DB 2。start_device.sh の --parameter-config-uri と同じにする）", -1)),
+            l[79] || (l[79] = f("パラメータの Redis（start_device.sh の --parameter-config-uri と同じ URL。nestdaq の既定は DB 2。空欄だと上の daq_service の Redis をそのまま読みます）", -1)),
             p(e("input", {
               "onUpdate:modelValue": l[34] || (l[34] = (t) => g.value.parameters_url = t),
               placeholder: "redis://127.0.0.1:6379/2"

@@ -16,7 +16,6 @@ plugins/TopologyConfig.cxx and controller/WebGui.cxx of that repository:
 """
 import json
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 TOP = "daq_service"
 
@@ -53,19 +52,6 @@ def normalise_url(url):
     if url.startswith("tcp://"):
         url = "redis://" + url[len("tcp://"):]
     return url
-
-
-PARAMETER_DB = 2  # NestDAQ's default parameter-config-uri DB
-
-
-def with_db(url, db):
-    """The same Redis server as url, database db."""
-    parts = urlsplit(normalise_url(url))
-    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key != "db"]
-    if parts.scheme == "unix":  # the path is the socket: the database goes in the query
-        return f"unix://{parts.netloc}{parts.path}?{urlencode(query + [('db', str(db))])}"
-    # redis-py lets ?db= override the path, so drop it and select the database by path.
-    return urlunsplit((parts.scheme, parts.netloc, f"/{db}", urlencode(query), ""))
 
 
 def check_name(value, what):
