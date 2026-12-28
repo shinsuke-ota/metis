@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """多数の機器を YAML（または JSON）の設定ファイルでまとめて設定する。
 
+    python metis_config.py items [機種]          設定ファイルに書ける項目を表示する
     python metis_config.py register 設定.yaml    機器を担当ノードに登録する
     python metis_config.py check 設定.yaml       機器の値を読み、設定ファイルと違うところを表示する
     python metis_config.py apply 設定.yaml       違うところだけを機器に書く
@@ -22,6 +23,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatchcase
+from pathlib import Path
 
 import jsonschema
 import yaml
@@ -468,6 +470,42 @@ def apply(args, nodes, devices):
     return 1 if remaining or failed else 0
 
 
+def items(plugin):
+    """プラグインの宣言から、設定ファイルに書ける項目を表示する。ノードにはつながない。"""
+    declared = {}
+    for path in sorted((Path(__file__).resolve().parent / "devices").glob("[a-z]*/manifest.json")):
+        operation = json.loads(path.read_text(encoding="utf-8")).get("operations", {}).get("write_config")
+        if operation:
+            declared[path.parent.name] = operation["parameters"]["properties"]
+    if plugin and plugin not in declared:
+        raise ConfigError(f"{plugin} は一括設定に対応していません（対応: {', '.join(declared)}）")
+    for name in [plugin] if plugin else declared:
+        print(f"plugin: {name}")
+        channels = declared[name].get("channels", {})
+        for title, values in (("set", declared[name].get("device", {}).get("properties", {})),
+                              ("channels（チャンネルごと）", channels.get("additionalProperties", {}).get("properties", {}))):
+            if values:
+                print(f"  {title}:")
+            for item, schema in values.items():
+                note = "（照合だけ）" if schema.get("readOnly") else "（読み戻せない）" if schema.get("writeOnly") else ""
+                print(f"    {item}: {value_range(schema)}  {schema.get('description', '')}{note}")
+    return 0
+
+
+def value_range(schema):
+    """"整数 0〜7" のような、書ける値の短い説明。"""
+    if "enum" in schema:
+        return " / ".join(show(value) for value in schema["enum"])
+    names = {"integer": "整数", "number": "数値", "string": "文字列", "boolean": "true / false", "null": "null"}
+    types = schema.get("type", "")
+    if types == "array":
+        return f"[{value_range(schema['items'])}, ...]"
+    text = "か ".join(names.get(name, name) for name in (types if isinstance(types, list) else [types]))
+    if "minimum" in schema and "maximum" in schema:
+        text += f" {schema['minimum']}〜{schema['maximum']}"
+    return text
+
+
 FIXED = {"node_id", "device_plugin", "device_instances", "management_plugins"}
 
 
@@ -567,8 +605,8 @@ def register(args, nodes, devices):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["register", "check", "apply"])
-    parser.add_argument("file", help="設定ファイル（YAML か JSON）。- で標準入力")
+    parser.add_argument("command", choices=["items", "register", "check", "apply"])
+    parser.add_argument("file", nargs="?", help="設定ファイル（YAML か JSON）。- で標準入力。items では機種の名前（省略すると全機種）")
     parser.add_argument("--url", default="http://127.0.0.1:8000", help="機器が見えるノード（通常はルート）。既定は %(default)s")
     parser.add_argument("--only", metavar="PATTERN", help="対象の機器を絞る。例: 'TDC:*'")
     parser.add_argument("--yes", action="store_true", help="確認せずに実行する")
@@ -577,7 +615,11 @@ def main(argv=None):
     args.url = args.url.rstrip("/")
     if args.initialize and args.command != "apply":
         parser.error("--initialize は apply だけで使えます")
+    if args.command != "items" and not args.file:
+        parser.error("設定ファイルを指定してください")
     try:
+        if args.command == "items":
+            return items(args.file)
         if args.file == "-":
             text = sys.stdin.read()
         else:

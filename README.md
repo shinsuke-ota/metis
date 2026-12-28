@@ -140,6 +140,7 @@ curl -X POST http://127.0.0.1:8000/api/devices/C1/operations \
 ```
 
 ```bash
+python metis_config.py items amaneq            # 書ける項目と意味を表示する（機種を省くと全機種）
 python metis_config.py register devices.yaml   # 担当ノードに機器を登録する
 python metis_config.py check devices.yaml      # 機器の値を読み、違うところを表示する（書かない）
 python metis_config.py apply devices.yaml      # 違いを表示し、確認のうえ、違うところだけを書く
@@ -155,7 +156,7 @@ python metis_config.py apply devices.yaml      # 違いを表示し、確認の�
 - 1つのノードで受け持てる台数には限りがあります。模擬の Str-HRTDC（メザニン1枚、更新周期1秒）では、1台あたりノードの CPU を約 4% 使いました。20台前後を超えるときは、`scaler_interval` を長くするか、ノードを分けてください。
 - `--only 'TDC:*'` で対象を絞り、`--yes` で確認を省きます。ファイル名を `-` にすると標準入力から読みます。同じ形の JSON を出力するスクリプトは `python make_devices.py | python metis_config.py apply - --yes` のように使えます。
 
-使える項目は、各プラグインの `manifest.json` の `write_config` で宣言します。`GET /api/devices/{device_id}/operations` でも見られます。新しい機種の対応方法は `devices/_template/README.md` を参照してください。
+使える項目は `metis_config.py items` で見られます。元になる宣言は、各プラグインの `manifest.json` の `write_config` です。新しい機種の対応方法は `devices/_template/README.md` を参照してください。
 
 ## 操作ログ
 

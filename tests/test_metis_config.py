@@ -202,3 +202,11 @@ def test_register_refuses_another_node_and_a_second_kind(nodes, run):  # noqa: F
     code, output = run("register", text.replace("rph1", "new").replace("rph034", "amaneq"), node)
     assert code == 0, output
     assert set(node.devices()) == {"TDC:old", "TDC:new"}
+
+
+def test_items_lists_what_can_be_written(capsys):
+    assert metis_config.main(["items"]) == 0
+    output = capsys.readouterr().out
+    assert all(f"plugin: {name}" in output for name in ("amaneq", "iseg", "rph034"))
+    assert "bypass: 整数 0〜7" in output and "voltage: 数値  設定電圧（V）（照合だけ）" in output
+    assert metis_config.main(["items", "clock"]) == 2
