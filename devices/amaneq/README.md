@@ -27,6 +27,13 @@ TDC Settings のマスクは TDC 設定に反映され、スケーラーはマ�
 `initialization.id` を照合し、`state` と `slots` から結果を確認できます。
 マスク変更は `set_mask` に `{"channels":[7,8],"masked":true}` を渡します。
 
+## MikumariClock-Root / Hub
+
+AMANEQ User Guide によると、MikumariClock-Root（ID 0xF000）と Hub（0xF100）は Str-LRTDC と同じ Streaming TDC と
+スケーラーを持ち、入力は本体の 64 ch です（レジスタアドレスも Str-LRTDC と同じ）。このため Scalers タブでスケーラーを、
+TDC Settings タブで CH 0–63 のマスク（kTdcMaskMainU / MainD）を扱います。HRTDC メザニンの選択は出しません。
+スケーラーのチャンネル数は資料に書かれていないので、ボードの kAddrNumCh が示す数をそのまま使います。
+
 ## Heartbeat frame の ON/OFF
 
 Synchronization タブ、または `{"operation":"set_hbf_state","parameters":{"on":true}}` で、hul-common-lib の

@@ -279,7 +279,7 @@ onUnmounted(() => stop?.());
       <h3>接続設定</h3>
       <form @submit.prevent="request('configure',{host,mezzanine})">
         <label>ボード IPv4 <input v-model.trim="host" placeholder="192.168.10.10"></label>
-        <label>HRTDC メザニン
+        <label v-if="data.firmware == null || data.firmware === 'Str-HRTDC'">HRTDC メザニン
           <select v-model="mezzanine"><option value="up">Upper</option><option value="low">Lower</option><option value="both">両方</option></select>
         </label>
         <button type="submit" :disabled="busy || !data.connected">適用</button>

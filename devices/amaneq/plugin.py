@@ -55,6 +55,9 @@ class AmaneqDevice(BaseDevice):
             return ["up", "low"] if self.mezzanine == "both" else [self.mezzanine]
         return ["main"] if self.firmware in driver.TDC_FIRMWARE else []
 
+    def main_inputs(self):
+        return driver.MAIN_CHANNELS.get(self.firmware, 128)
+
     def tick(self):
         if (self.host and not self.busy() and (self.poll_task is None or self.poll_task.done())
             and (self.last_poll is None or monotonic() - self.last_poll >= self.scaler_interval)):
@@ -97,7 +100,7 @@ class AmaneqDevice(BaseDevice):
             frames = {}
             readings = {}
             for slot in self.slots():
-                sample = await driver.read_scaler(self.host, slot)
+                sample = await driver.read_scaler(self.host, slot, firmware)
                 read_at = time()
                 previous = self.previous.get(slot)
                 rates = driver.channel_rates(previous, sample)
@@ -224,7 +227,7 @@ class AmaneqDevice(BaseDevice):
                 if not slots or self.error:
                     raise ValueError("応答している TDC を指定してください")
                 channels, masked = parameters.get("channels", []), parameters.get("masked", False)
-                available = {channel for first, _, _ in driver.mask_registers(slots)
+                available = {channel for first, _, _ in driver.mask_registers(slots, self.main_inputs())
                              for channel in range(first, first + 32)}
                 unmask = parameters.get("unmask", [])
                 if name == "apply_mask":
@@ -247,7 +250,7 @@ class AmaneqDevice(BaseDevice):
                     firmware, _ = await driver.get_version(self.host)
                     if firmware != self.firmware:
                         raise ConnectionError("ファームウェアが変わりました")
-                    self.mask = await driver.update_mask(self.host, slots, channels, masked, replacement=replacement,
+                    self.mask = await driver.update_mask(self.host, slots, channels, masked, replacement=replacement, inputs=self.main_inputs(),
                                                          unmask_channels=unmask)
                 except ConnectionError:
                     self.mask = None

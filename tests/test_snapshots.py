@@ -17,7 +17,7 @@ def test_amaneq_read_scalers_uses_the_metis_fastapi_layout(monkeypatch):
     async def get_version(host):
         return driver.HRTDC, "v1"
 
-    async def read_scaler(host, slot):
+    async def read_scaler(host, slot, firmware=None):
         return next(samples)
 
     monkeypatch.setattr(driver, "get_version", get_version)
@@ -107,6 +107,11 @@ def test_amaneq_heartbeat_frame_state(monkeypatch):
     async def read_hbf_state(host):
         return bool(register["value"])
 
+    async def read_scaler(host, slot, firmware=None):
+        assert slot == "main" and firmware == 0xF000
+        return 10, 10, list(range(64))
+
+    monkeypatch.setattr(driver, "read_scaler", read_scaler)
     monkeypatch.setattr(driver, "get_version", get_version)
     monkeypatch.setattr(driver, "set_hbf_state", set_hbf_state)
     monkeypatch.setattr(driver, "read_hbf_state", read_hbf_state)
@@ -115,6 +120,9 @@ def test_amaneq_heartbeat_frame_state(monkeypatch):
     asyncio.run(device.poll())
     assert device.monitors()["amaneq"]["firmware"] == "MikumariClock-Root"
     assert device.monitors()["amaneq"]["hbf_state"] is False and device.status() == "healthy"
+    # The clock root has Str-LRTDC's scaler and TDC with 64 main inputs and no HRTDC mezzanine.
+    assert [c["channel"] for c in device.monitors()["amaneq"]["channels"]] == list(range(64))
+    assert [first for first, _, _ in driver.mask_registers(device.slots(), device.main_inputs())] == [0, 32]
     assert asyncio.run(device.operate("set_hbf_state", {"on": True})) == {"hbf_state": True, "host": "192.168.10.16"}
     assert register["value"] == 1 and device.monitors()["amaneq"]["hbf_state"] is True
     with pytest.raises(ValueError):
@@ -178,7 +186,7 @@ def test_board_access_is_serialised_across_instances_of_the_same_board(monkeypat
     async def get_version(host):
         return await guarded("version", (driver.HRTDC, "v1"))
 
-    async def read_scaler(host, slot):
+    async def read_scaler(host, slot, firmware=None):
         return await guarded("scaler", (1, 1, [0] * 32))
 
     async def read_hbf_state(host):
@@ -202,3 +210,29 @@ def test_board_access_is_serialised_across_instances_of_the_same_board(monkeypat
     assert max(overlaps) == 1  # never two RBCP sequences on the board at once
     first_poll = order[:order.index("hbf-read") + 1]
     assert first_poll == ["version", "scaler", "hbf-read"]  # the latch-and-read sequence was not split
+
+
+def test_main_board_scaler_size_by_firmware(monkeypatch):
+    sizes = {}
+
+    class Board(driver.Board):
+        def __init__(self, words):
+            self.words = words
+
+        async def read_register(self, address, width=1):
+            return self.words
+
+    async def latch(*args):
+        return None
+
+    async def exchange(self, command, address, size, payload=b""):
+        return bytes(size)
+
+    monkeypatch.setattr(Board, "_latch", lambda self, *args: latch())
+    monkeypatch.setattr(Board, "exchange", exchange)
+    with pytest.raises(ConnectionError):
+        asyncio.run(Board(18 + 64).read_scr(128))  # Str-LRTDC expects 128 channels
+    frame, _, counts = asyncio.run(Board(18 + 64).read_scr(None))  # clock root: whatever kAddrNumCh says
+    assert len(counts) == 64
+    with pytest.raises(ConnectionError):
+        asyncio.run(Board(18).read_scr(None))

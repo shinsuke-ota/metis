@@ -12,7 +12,11 @@ REGISTER_BYTE_STEP = 0x10000
 FIRMWARE = {0x60C4: "Str-LRTDC", 0x61C4: "Str-LRTDC-10G", 0xC480: "Str-HRTDC",
             0xF000: "MikumariClock-Root", 0xF100: "MikumariClock-Hub"}
 HRTDC = 0xC480
-TDC_FIRMWARE = (0x60C4, 0x61C4, HRTDC)
+# Firmware whose TDC and scaler sit on the main board, with the Str-LRTDC register map, and the number of
+# main inputs. MikumariClock-Root/Hub carry Str-LRTDC's Streaming TDC and Scaler with 64 inputs
+# (AMANEQ user guide: "入力チャンネル数が異なること以外は Str-LRTDC と同様… レジスタアドレスも全く同じ").
+MAIN_CHANNELS = {0x60C4: 128, 0x61C4: 128, 0xF000: 64, 0xF100: 64}
+TDC_FIRMWARE = (*MAIN_CHANNELS, HRTDC)
 # MIKUMARI Utility kAddrHbfState (hul-common-lib RegisterMapCommon.hh), as set_hbfstate writes it.
 # 1 = heartbeat frames in DAQ running state, 0 = idle. Only the root of the clock network decides;
 # the state reaches the other boards through LACCP. A standalone board is always on.
@@ -181,14 +185,20 @@ class Board:
             await asyncio.sleep(0.001)
         raise ConnectionError("スケーラーをラッチできませんでした")
 
-    async def read_scr(self):
-        """Str-LRTDC 系本体のフリーランスケーラー 128 ch をラッチして読む。
+    async def read_scr(self, channels=128):
+        """Str-LRTDC 系本体のフリーランスケーラーをラッチして読む。
 
-        戻り値は (24 bit ハートビートフレーム番号, 稼働時間カウンタの生値, CH 0–127 の積算値)。
+        戻り値は (24 bit ハートビートフレーム番号, 稼働時間カウンタの生値, CH 0– の積算値)。
+        channels は期待するチャンネル数。None ならボードの kAddrNumCh が示す数をそのまま使う
+        （MikumariClock-Root/Hub はチャンネル数が公開資料に書かれていないため）。
         通信失敗やスケーラーデータ異常時は ConnectionError。
         """
         size = await self.read_register(0x80200000)
-        validate_scaler_size(size, 128)
+        if channels is None:
+            if size <= SYSTEM_WORDS:
+                raise ConnectionError(f"スケーラーデータ長が不正です: {size} words")
+        else:
+            validate_scaler_size(size, channels)
         await self._latch(self.read_register, self.write_register, 0x80000000, 0x80100000, 0x80300000)
         data = bytearray()
         for offset in range(0, size * 4, 128):
@@ -340,7 +350,7 @@ async def show_mikumari(host):
         return await board.show_mikumari()
 
 
-async def read_scaler(host, slot):
+async def read_scaler(host, slot, firmware=None):
     """host の指定スケーラーをラッチして、そのサンプルを返す。
 
     slot は Str-LRTDC 系なら "main"、HRTDC なら "up" または "low"。
@@ -349,7 +359,7 @@ async def read_scaler(host, slot):
     """
     with connect(host) as board:
         if slot == "main":
-            return await board.read_scr()
+            return await board.read_scr(128 if firmware in (None, 0x60C4, 0x61C4) else None)
         return await board.read_mzn_scr(slot)
 
 
@@ -374,18 +384,19 @@ def channel_rates(previous, current):
     return [((count - old) % COUNTER_MODULUS) / elapsed for old, count in zip(previous[2], counts)]
 
 
-def mask_registers(slots):
+def mask_registers(slots, channels=128):
     """slots に対応する (先頭 CH 番号, メザニン指定の引数タプル, アドレス) の一覧を返す。
 
     Str-LRTDC 系には ["main"]、HRTDC には装着済みの "up" / "low" のリストを渡す。
     """
     if slots == ["main"]:
+        # kTdcMaskMainU/MainD (0–63) and, on 128-input firmware, kTdcMaskMznU/MznD (64–127)
         return [(channel, (), 0x10000000 + (channel // 32 << 20))
-                for channel in range(0, 128, 32)]
+                for channel in range(0, channels, 32)]
     return [(0 if slot == "up" else 32, (slot,), 0x2040) for slot in slots]
 
 
-async def update_mask(host, slots, channels, masked, *, replacement=None, unmask_channels=()):
+async def update_mask(host, slots, channels, masked, *, replacement=None, unmask_channels=(), inputs=128):
     """host の channels を masked=True でマスクし、False で解除する。
 
     slots は mask_registers と同じ形式。CH 番号は本体 0–127、HRTDC 上 0–31、下 32–63。
@@ -397,7 +408,7 @@ async def update_mask(host, slots, channels, masked, *, replacement=None, unmask
     """
     result = []
     with connect(host) as board:
-        for first, slot, address in mask_registers(slots):
+        for first, slot, address in mask_registers(slots, inputs):
             read = board.read_mzn_register if slot else board.read_register
             write = board.write_mzn_register if slot else board.write_register
             bits = sum(1 << (channel - first) for channel in channels if first <= channel < first + 32)
