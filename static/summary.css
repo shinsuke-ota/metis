@@ -29,7 +29,7 @@ main[data-offline=true]{opacity:.55}
 .problems ul{margin-top:.5rem;max-height:19rem;overflow-y:auto}
 .problems li{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem 1rem;padding:.5rem 0;border-top:1px solid var(--soft);font-size:1.05rem}
 .problems li>.state{width:4.5rem;font-weight:600}
-.problems .source{width:14rem;font-weight:600;overflow-wrap:anywhere}
+.problems .source{width:17rem;font-weight:600;overflow-wrap:anywhere}
 .problems .text{flex:1 1 18rem;overflow-wrap:anywhere}
 .none{margin-top:.8rem;font-size:1.05rem}
 .facts{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.8rem 2.5rem}
