@@ -477,6 +477,16 @@ def tdc_register(name, slots):
     return spec["lr" if list(slots) == ["main"] else "hr"]
 
 
+def check_tdc_register(name, slots, value):
+    """Raise ValueError unless value can be written to the named register of this TDC type."""
+    _, _, allowed = tdc_register(name, slots)
+    spec = TDC_REGISTERS[name]
+    if type(value) is not int or value < 0 or value & ~allowed:
+        raise ValueError(f"{name} に書ける値は 0〜0x{allowed:x} です")
+    if "choices" in spec and value not in [choice["value"] for choice in spec["choices"]]:
+        raise ValueError(f"{name} に書ける値は " + ", ".join(f"0x{c['value']:x}" for c in spec["choices"]) + " です")
+
+
 async def read_tdc_registers(host, slots):
     """Every TDC_REGISTERS value: {name: {slot: int}}."""
     result = {}
@@ -500,12 +510,9 @@ async def write_tdc_register(host, slots, name, value):
     Same as amaneq-soft's write_register / write_mzn_register <ip> [up|low] <addr> <value> <bytes>.
     A read-back mismatch raises ConnectionError; slots written before it keep the new value.
     """
-    address, width, allowed = tdc_register(name, slots)
+    check_tdc_register(name, slots, value)
+    address, width, _ = tdc_register(name, slots)
     spec = TDC_REGISTERS[name]
-    if type(value) is not int or value < 0 or value & ~allowed:
-        raise ValueError(f"{name} に書ける値は 0〜0x{allowed:x} です")
-    if "choices" in spec and value not in [choice["value"] for choice in spec["choices"]]:
-        raise ValueError(f"{name} に書ける値は " + ", ".join(f"0x{c['value']:x}" for c in spec["choices"]) + " です")
     result = {}
     with connect(host) as board:
         for slot in slots:

@@ -5,6 +5,26 @@
   "entry": "amaneq.js",
   "operations": {
     "configure": {"description": "接続先とメザニンを設定", "parameters": {"type": "object", "properties": {"host": {"type": "string"}, "mezzanine": {"type": "string", "enum": ["up", "low", "both"]}}, "required": ["host", "mezzanine"]}},
+    "read_config": {"description": "一括設定の項目の現在値を機器から読む", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "write_config": {"description": "一括設定の項目を書く。使える項目はこのスキーマで宣言する（readOnly は照合だけ、writeOnly は読み戻せない、x-connection は接続先を決める項目）", "parameters": {"type": "object", "additionalProperties": false, "properties": {
+      "validate": {"description": "true なら書かずに、この機器に書けない値の一覧 errors を返す", "type": "boolean"},
+      "device": {"type": "object", "additionalProperties": false, "properties": {
+        "host": {"description": "IPv4 アドレス", "type": "string", "format": "ipv4", "x-connection": true},
+        "mezzanine": {"description": "HRTDC メザニンの装着位置", "type": "string", "enum": ["up", "low", "both"], "x-connection": true},
+        "scaler_interval": {"description": "スケーラーの更新周期（秒）", "type": "number", "minimum": 1, "maximum": 60},
+        "bypass": {"description": "バイパスする処理", "x-bits": {"1": "TDC delay", "2": "ペアリング", "4": "LACCP オフセット補正（LR-TDC のみ）"}, "type": "integer", "minimum": 0, "maximum": 7},
+        "tot_filter": {"description": "TOT フィルター", "x-bits": {"1": "有効", "2": "TOT=0 を通す"}, "type": "integer", "minimum": 0, "maximum": 3},
+        "tot_min": {"description": "TOT の下限（LR-TDC は 65535 まで）", "type": "integer", "minimum": 0, "maximum": 4194303},
+        "tot_max": {"description": "TOT の上限（LR-TDC は 65535 まで）", "type": "integer", "minimum": 0, "maximum": 4194303},
+        "trigger_emulation": {"description": "トリガーエミュレーション", "x-bits": {"1": "トリガーモード", "2": "veto モード"}, "type": "integer", "minimum": 0, "maximum": 3},
+        "trigger_emulation_delay": {"description": "トリガーエミュレーションの遅延", "type": "integer", "minimum": 0, "maximum": 255},
+        "trigger_emulation_width": {"description": "トリガーエミュレーションの幅", "type": "integer", "minimum": 0, "maximum": 65535},
+        "hbf_throttling": {"description": "heartbeat frame の間引き", "x-choices": {"0": "なし", "1": "1/2", "2": "1/4", "4": "1/8", "8": "1/16"}, "type": "integer", "enum": [0, 1, 2, 4, 8]},
+        "self_recovery": {"description": "自己復帰モード", "x-choices": {"0": "無効", "1": "有効"}, "type": "integer", "minimum": 0, "maximum": 1},
+        "user_register": {"description": "heartbeat delimiter に入る値", "type": "integer", "minimum": 0, "maximum": 65535, "writeOnly": true},
+        "mask": {"description": "マスクするチャンネル。書かないチャンネルは解除", "type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 127}, "uniqueItems": true}
+      }}
+    }}},
     "set_scaler_interval": {"description": "スケーラーの更新周期を設定（秒）", "parameters": {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 1, "maximum": 60}}, "required": ["seconds"]}},
     "read_scalers": {"description": "スケーラーを今すぐラッチして読み、旧 metis_fastapi の /scaler/read/data と同じ形式（header と \"<IP>-<番号>\" ごとの data・hbfn・ts・diff・diffHbfn・diffTs）で返す", "parameters": {"type": "object", "properties": {}, "required": []}},
     "set_hbf_state": {"description": "heartbeat frame 状態を on/off にする（hul-common-lib の set_hbfstate と同じ。クロック網の root で有効）", "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]}},

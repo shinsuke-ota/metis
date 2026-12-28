@@ -2,3 +2,5 @@ fastapi>=0.110,<1
 uvicorn[standard]>=0.27,<1
 websockets>=12,<17
 redis>=5,<8
+pyyaml>=6,<7
+jsonschema>=4,<5
