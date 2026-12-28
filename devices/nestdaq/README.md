@@ -84,3 +84,10 @@ python tests/fake_nestdaq.py --redis redis://127.0.0.1:6379/0 --metrics redis://
 遷移の途中（INITIALIZING TASK など）で止まったプロセスはコマンドを受け付けないので対象外です。名前を報告するので、そのプロセスを再起動してください。
 
 AmQStrTdcSampler は InitTask で FEMInfo を STFBuilder へ送り終えるまで、STFBuilder は受け取るまで待ち続けます（nestdaq-user-impl、時間切れなし）。両者のチャネルがつながっていないと、2 つとも INITIALIZING TASK のまま止まります。
+
+## デバイスパラメータ
+
+`parameters:<サービス名>` と `parameters:<インスタンス ID>` のハッシュ（ParameterConfigPlugin が InitTask で読む値）を一覧・編集します。
+読み先は設定の「パラメータの Redis」です。空欄なら daq_service と同じサーバーの **DB 2** を読みます。
+これは nestdaq の `start_device.sh`（`--parameter-config-uri tcp://127.0.0.1:6379/2`）と `mq-param.sh` の既定に合わせたものです。
+別の場所を使っている場合は、プロセスに渡している `--parameter-config-uri` と同じ URL を設定してください。

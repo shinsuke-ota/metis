@@ -16,7 +16,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
 }, _t = {
   class: "nestdaq-run",
   "aria-label": "ラン制御"
-}, ht = { class: "numbers" }, gt = { class: "big" }, yt = { class: "controls" }, kt = ["disabled"], qt = ["disabled"], xt = ["disabled"], $t = ["disabled"], wt = ["disabled"], Et = ["data-enabled"], Ct = ["placeholder"], Nt = ["disabled"], Rt = ["disabled"], It = { class: "nestdaq-row" }, St = ["disabled"], Dt = ["disabled"], Ut = {
+}, ht = { class: "numbers" }, gt = { class: "big" }, yt = { class: "controls" }, kt = ["disabled"], qt = ["disabled"], xt = ["disabled"], $t = ["disabled"], wt = ["disabled"], Et = ["data-enabled"], Ct = ["placeholder"], Nt = ["disabled"], Rt = ["disabled"], It = { class: "nestdaq-row" }, Dt = ["disabled"], St = ["disabled"], Ut = {
   key: 0,
   class: "nestdaq-error"
 }, Vt = { class: "nestdaq-row" }, Tt = ["data-status"], zt = { key: 0 }, Mt = { key: 1 }, At = ["disabled"], jt = {
@@ -34,14 +34,14 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
 }, hl = ["disabled"], gl = { key: 2 }, yl = { key: 3 }, kl = { key: 0 }, ql = { colspan: "4" }, xl = ["value", "onInput"], $l = ["data-level"], wl = ["disabled", "onClick"], El = ["disabled", "onClick"], Cl = { id: "nestdaq-parameter-targets" }, Nl = ["value"], Rl = ["disabled"], Il = {
   key: 0,
   style: { "font-size": ".85em" }
-}, Sl = { "aria-label": "開始・停止の前後に実行するスクリプト" }, Dl = { style: { "white-space": "normal" } }, Ul = ["value", "onInput"], Vl = { style: { "white-space": "normal" } }, Tl = ["disabled", "onClick"], zl = ["disabled", "onClick"], Ml = ["disabled", "onClick"], Al = { "aria-label": "開始・停止時のスケーラー記録" }, jl = { class: "nestdaq-row" }, Ol = ["disabled"], Bl = ["disabled"], Ll = ["value"], Kl = { class: "nestdaq-row" }, Yl = ["disabled"], Hl = { key: 1 }, Gl = { style: { "white-space": "normal" } }, Fl = { style: { "white-space": "normal" } }, Pl = ["disabled", "onClick"], Ql = {
+}, Dl = { "aria-label": "開始・停止の前後に実行するスクリプト" }, Sl = { style: { "white-space": "normal" } }, Ul = ["value", "onInput"], Vl = { style: { "white-space": "normal" } }, Tl = ["disabled", "onClick"], zl = ["disabled", "onClick"], Ml = ["disabled", "onClick"], Al = { "aria-label": "開始・停止時のスケーラー記録" }, jl = { class: "nestdaq-row" }, Ol = ["disabled"], Bl = ["disabled"], Ll = ["value"], Kl = { class: "nestdaq-row" }, Yl = ["disabled"], Hl = { key: 1 }, Gl = { style: { "white-space": "normal" } }, Fl = { style: { "white-space": "normal" } }, Pl = ["disabled", "onClick"], Ql = {
   key: 2,
   style: { "max-height": "16rem", overflow: "auto", "font-size": ".8rem" }
 }, Xl = { "aria-label": "個別コマンド" }, Wl = ["disabled"], Jl = { "aria-label": "操作の記録" }, Zl = { class: "events" }, en = ["data-outcome"], tn = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, ln = { style: { display: "flex", gap: ".4rem", "align-items": "center" } }, nn = { class: "nestdaq-row" }, an = ["disabled"], sn = {
   __name: "Contents",
   props: { client: { type: Object, required: !0 } },
   setup(ue) {
-    const be = ue, s = b({}), F = b(!1), v = b(!1), P = b(""), L = b(""), D = b(""), A = b(""), Q = b("CONNECT"), K = b("all"), X = b(null), g = b({}), q = b(ge()), E = b({ from_service: "", from_channel: "", to_service: "", to_channel: "" }), W = b(""), J = b({}), Y = { pre_start: "開始前 (pre-start)", post_start: "開始後 (post-start)", pre_stop: "停止前 (pre-stop)", post_stop: "停止後 (post-stop)" }, N = b(null), re = b(""), Ee = { start_run: "ラン開始", stop_run: "ラン停止", run_hook: "スクリプト実行", auto_run_change: "auto run（ラン切り替え）", reset_to_idle: "IDLE に戻す" }, H = b(""), j = b(null), fe = b(Date.now() / 1e3);
+    const be = ue, s = b({}), F = b(!1), v = b(!1), P = b(""), L = b(""), S = b(""), A = b(""), Q = b("CONNECT"), K = b("all"), X = b(null), g = b({}), q = b(ge()), E = b({ from_service: "", from_channel: "", to_service: "", to_channel: "" }), W = b(""), J = b({}), Y = { pre_start: "開始前 (pre-start)", post_start: "開始後 (post-start)", pre_stop: "停止前 (pre-stop)", post_stop: "停止後 (post-stop)" }, N = b(null), re = b(""), Ee = { start_run: "ラン開始", stop_run: "ラン停止", run_hook: "スクリプト実行", auto_run_change: "auto run（ラン切り替え）", reset_to_idle: "IDLE に戻す" }, H = b(""), j = b(null), fe = b(Date.now() / 1e3);
     let _e, he;
     function ge() {
       return { service: "", channel: "", type: "push", method: "bind", address: "", transport: "", extra: "" };
@@ -98,10 +98,10 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
         r && (delete G.value[`${n}\0${l}`], n === w.value.name && l === w.value.field && (w.value = { name: n, field: "", value: "" }));
       });
     }
-    function Se(n, l) {
+    function De(n, l) {
       confirm(`parameters:${n} の ${l} を削除しますか？（プロセスに取り込み済みの値は再起動まで残ります）`) && m("delete_parameter", { name: n, field: l }, (t) => `${t.key} の ${t.field} を削除しました。`);
     }
-    function De() {
+    function Se() {
       confirm("パラメータ用 Redis の notify-keyspace-events を AKE にしますか？（daq-webctl と同じ設定です）") && m("enable_keyspace_notifications", {}, (n) => n.notifications ? "keyspace 通知を有効にしました。" : "設定しましたが、通知の有効を確認できません。");
     }
     const qe = C(() => R.value.reduce((n, l) => n + l.instances.length, 0));
@@ -117,24 +117,24 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
     const te = C(() => {
       const n = de.value, l = V.value.links.map((i) => ["pull", "sub"].includes(xe(i.from_service, i.from_channel)) && ["push", "pub"].includes(xe(i.to_service, i.to_channel)) ? { from: i.to_service, to: i.from_service, label: `${i.to_channel} → ${i.from_channel}`, link: i } : { from: i.from_service, to: i.to_service, label: `${i.from_channel} → ${i.to_channel}`, link: i }), t = Object.fromEntries(n.map((i) => [i, 0]));
       for (let i = 0; i < n.length; i += 1) {
-        let S = !1;
+        let D = !1;
         for (const $ of l)
-          $.from !== $.to && t[$.to] < t[$.from] + 1 && t[$.from] + 1 < n.length && (t[$.to] = t[$.from] + 1, S = !0);
-        if (!S) break;
+          $.from !== $.to && t[$.to] < t[$.from] + 1 && t[$.from] + 1 < n.length && (t[$.to] = t[$.from] + 1, D = !0);
+        if (!D) break;
       }
       const r = {};
       for (const i of n) (r[t[i]] ??= []).push(i);
       const d = 170, x = 54, O = 110, ne = 26, ae = {};
       let ve = 0;
-      for (const [i, S] of Object.entries(r))
-        S.forEach(($, T) => {
+      for (const [i, D] of Object.entries(r))
+        D.forEach(($, T) => {
           ae[$] = { x: 10 + i * (d + O), y: 10 + T * (x + ne) };
-        }), ve = Math.max(ve, 10 + S.length * (x + ne));
-      const Je = 20 + (Math.max(0, ...Object.keys(r).map(Number)) + 1) * (d + O) - O, Ze = l.map((i, S) => {
+        }), ve = Math.max(ve, 10 + D.length * (x + ne));
+      const Je = 20 + (Math.max(0, ...Object.keys(r).map(Number)) + 1) * (d + O) - O, Ze = l.map((i, D) => {
         const $ = ae[i.from], T = ae[i.to];
         if (!$ || !T) return null;
         const se = $.x + d, pe = $.y + x / 2, oe = T.x, me = T.y + x / 2, et = oe <= se ? `M${$.x + d / 2},${$.y + x} C${$.x + d / 2},${$.y + x + 40} ${T.x + d / 2},${T.y + x + 40} ${T.x + d / 2},${T.y + x}` : `M${se},${pe} C${se + O / 2},${pe} ${oe - O / 2},${me} ${oe},${me}`;
-        return { key: S, d: et, label: i.label, lx: (se + oe) / 2, ly: (pe + me) / 2 - 4 };
+        return { key: D, d: et, label: i.label, lx: (se + oe) / 2, ly: (pe + me) / 2 - 4 };
       }).filter(Boolean);
       return {
         nodes: n.map((i) => ({
@@ -143,7 +143,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
           W: d,
           H: x,
           state: Ue(i),
-          count: R.value.find((S) => S.service === i)?.instances.length ?? 0
+          count: R.value.find((D) => D.service === i)?.instances.length ?? 0
         })),
         paths: Ze,
         width: Math.max(Je, 200),
@@ -163,20 +163,20 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
     }
     function Te() {
       const n = {};
-      D.value !== "" && D.value !== null && (n.run_number = Number(D.value));
+      S.value !== "" && S.value !== null && (n.run_number = Number(S.value));
       const l = n.run_number ?? s.value.run_number ?? "（未設定）";
-      confirm(`ラン ${l} を開始しますか？`) && (m("start_run", n, () => "ラン開始を受け付けました。進捗は下に表示します。"), D.value = "");
+      confirm(`ラン ${l} を開始しますか？`) && (m("start_run", n, () => "ラン開始を受け付けました。進捗は下に表示します。"), S.value = "");
     }
     function ze() {
       confirm(`ラン ${s.value.latest_run_number ?? ""} を停止しますか？`) && m("stop_run", {}, () => "ラン停止を受け付けました。");
     }
     function Me() {
-      const n = Number(D.value);
+      const n = Number(S.value);
       if (!Number.isInteger(n) || n < 0) {
         L.value = "ラン番号は 0 以上の整数です";
         return;
       }
-      m("set_run_number", { run_number: n }, (l) => `次のラン番号を ${l.run_number} にしました。`), D.value = "";
+      m("set_run_number", { run_number: n }, (l) => `次のラン番号を ${l.run_number} にしました。`), S.value = "";
     }
     function Ae() {
       const n = K.value === "all" ? ["all"] : [K.value];
@@ -349,19 +349,19 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             e("label", null, [
               l[43] || (l[43] = f("番号 ", -1)),
               p(e("input", {
-                "onUpdate:modelValue": l[0] || (l[0] = (t) => D.value = t),
+                "onUpdate:modelValue": l[0] || (l[0] = (t) => S.value = t),
                 type: "number",
                 min: "0",
                 step: "1",
                 style: { width: "7rem" },
                 placeholder: "次の番号"
               }, null, 512), [
-                [y, D.value]
+                [y, S.value]
               ])
             ]),
             e("button", {
               type: "button",
-              disabled: !c.value || v.value || D.value === "",
+              disabled: !c.value || v.value || S.value === "",
               onClick: Me
             }, "設定", 8, xt),
             e("button", {
@@ -429,7 +429,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               type: "button",
               disabled: !c.value || v.value || U.value,
               onClick: l[6] || (l[6] = (t) => j.value = (s.value.hbf_devices ?? []).join(", "))
-            }, "変更", 8, St)) : (o(), u("form", {
+            }, "変更", 8, Dt)) : (o(), u("form", {
               key: 1,
               class: "nestdaq-row",
               onSubmit: z(Ne, ["prevent"])
@@ -444,7 +444,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
               e("button", {
                 type: "submit",
                 disabled: v.value
-              }, "保存", 8, Dt),
+              }, "保存", 8, St),
               e("button", {
                 type: "button",
                 onClick: l[8] || (l[8] = (t) => j.value = null)
@@ -810,14 +810,14 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       e("section", bl, [
         e("details", null, [
           e("summary", null, "デバイスパラメータ（parameters:* · " + a((s.value.parameters ?? []).length) + " 件）", 1),
-          e("p", null, "各プロセスは起動時に Redis の parameters:<サービス名>（全インスタンス共通）と parameters:<インスタンス ID>（個別、こちらが優先）を読み込みます。 変更は keyspace 通知ですぐプロセスに取り込まれますが、多くのデバイスは INIT TASK で値を読むため、実際に使われるのは次の INIT TASK からです。反映の時期は各行の「反映」に出します。 Redis: " + a(s.value.parameters_url || s.value.registry_url), 1),
+          e("p", null, "各プロセスは起動時に Redis の parameters:<サービス名>（全インスタンス共通）と parameters:<インスタンス ID>（個別、こちらが優先）を読み込みます。 変更は keyspace 通知ですぐプロセスに取り込まれますが、多くのデバイスは INIT TASK で値を読むため、実際に使われるのは次の INIT TASK からです。反映の時期は各行の「反映」に出します。 Redis: " + a(s.value.parameters_url_effective || s.value.parameters_url || s.value.registry_url), 1),
           s.value.parameters_error ? (o(), u("p", fl, a(s.value.parameters_error), 1)) : k("", !0),
           s.value.parameter_notifications === !1 ? (o(), u("p", _l, [
             l[62] || (l[62] = f(" notify-keyspace-events が無効です。このままでは変更がプロセスの再起動まで取り込まれません。 ", -1)),
             e("button", {
               type: "button",
               disabled: !c.value || v.value,
-              onClick: De
+              onClick: Se
             }, "有効にする（AKE）", 8, hl)
           ])) : s.value.parameter_notifications == null && !s.value.parameters_error ? (o(), u("p", gl, "keyspace 通知の設定を確認できません（CONFIG が使えない Redis）。")) : k("", !0),
           (s.value.parameters ?? []).length ? (o(), u("table", yl, [
@@ -864,7 +864,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
                     e("button", {
                       type: "button",
                       disabled: !c.value || v.value,
-                      onClick: (x) => Se(t.name, d)
+                      onClick: (x) => De(t.name, d)
                     }, "削除", 8, El)
                   ])
                 ]))), 128))
@@ -923,7 +923,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
           ], 32)
         ])
       ]),
-      e("section", Sl, [
+      e("section", Dl, [
         e("details", null, [
           l[64] || (l[64] = e("summary", null, "開始・停止の前後に実行するスクリプト", -1)),
           e("p", null, "設定は Redis の run_info:*_script に保存され、以前の metis_vue と共通です。実行ファイルは絶対パスで書き、引数を続けられます（シェルは通しません）。 実行できるのは " + a(s.value.allowed_dirs?.length ? s.value.allowed_dirs.join(", ") : "（未設定：このプラグインを担当するノードの /setup で「プログラムを実行できるディレクトリ」を設定してください）") + " の中のファイルだけです。 環境変数 METIS_HOOK、METIS_RUN_NUMBER、NESTDAQ_REGISTRY_URL を渡します。制限時間は " + a(s.value.hook_timeout) + " 秒です。pre-start が失敗すると開始を中止し、その他の失敗は報告して続けます。", 1),
@@ -931,7 +931,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             e("tbody", null, [
               (o(), u(_, null, h(Y, (t, r) => e("tr", { key: r }, [
                 e("th", null, a(t), 1),
-                e("td", Dl, [
+                e("td", Sl, [
                   e("code", null, a(s.value.hooks?.[r] || "（なし）"), 1)
                 ]),
                 e("td", null, [
@@ -1153,7 +1153,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
             ])
           ]),
           e("label", null, [
-            l[79] || (l[79] = f("パラメータの Redis（空欄で上と同じ daq_service の Redis）", -1)),
+            l[79] || (l[79] = f("パラメータの Redis（空欄なら daq_service と同じサーバーの DB 2。start_device.sh の --parameter-config-uri と同じにする）", -1)),
             p(e("input", {
               "onUpdate:modelValue": l[34] || (l[34] = (t) => g.value.parameters_url = t),
               placeholder: "redis://127.0.0.1:6379/2"

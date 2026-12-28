@@ -496,7 +496,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
         <summary>デバイスパラメータ（parameters:* · {{ (data.parameters ?? []).length }} 件）</summary>
         <p>各プロセスは起動時に Redis の parameters:&lt;サービス名&gt;（全インスタンス共通）と parameters:&lt;インスタンス ID&gt;（個別、こちらが優先）を読み込みます。
           変更は keyspace 通知ですぐプロセスに取り込まれますが、多くのデバイスは INIT TASK で値を読むため、実際に使われるのは次の INIT TASK からです。反映の時期は各行の「反映」に出します。
-          Redis: {{ data.parameters_url || data.registry_url }}</p>
+          Redis: {{ data.parameters_url_effective || data.parameters_url || data.registry_url }}</p>
         <p v-if="data.parameters_error" class="nestdaq-error">{{ data.parameters_error }}</p>
         <p v-if="data.parameter_notifications === false" class="nestdaq-error">
           notify-keyspace-events が無効です。このままでは変更がプロセスの再起動まで取り込まれません。
@@ -618,7 +618,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
       <form @submit.prevent="saveSettings">
         <label>daq_service の Redis<input v-model="settings.registry_url" required placeholder="redis://127.0.0.1:6379/0"></label>
         <label>メトリクスの Redis（空欄で読まない）<input v-model="settings.metrics_url" placeholder="redis://127.0.0.1:6379/1"></label>
-        <label>パラメータの Redis（空欄で上と同じ daq_service の Redis）<input v-model="settings.parameters_url" placeholder="redis://127.0.0.1:6379/2"></label>
+        <label>パラメータの Redis（空欄なら daq_service と同じサーバーの DB 2。start_device.sh の --parameter-config-uri と同じにする）<input v-model="settings.parameters_url" placeholder="redis://127.0.0.1:6379/2"></label>
         <label>区切り文字<input v-model="settings.separator" maxlength="3" size="3"></label>
         <label>各段階の待ち時間（秒）<input v-model="settings.step_timeout" type="number" min="1" max="3600"></label>
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.auto_increment" type="checkbox"> 停止後にラン番号を 1 増やす</label>
