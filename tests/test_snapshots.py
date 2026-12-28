@@ -10,6 +10,10 @@ from devices.nestdaq import plugin as nestdaq_plugin
 from devices.nestdaq import snapshots
 
 
+async def fake_xadc(host, slots=()):
+    return {"base": {"temperature": 45.0, "vccint": 1.0, "vccaux": 1.8, "alarms": []}}
+
+
 def test_amaneq_read_scalers_uses_the_metis_fastapi_layout(monkeypatch):
     samples = iter([(100, 10, [5] * 32), (200, 20, [7] * 32), (2132, 30, [5 + 1066] + [5] * 31),
                     (2224, 40, [2] * 32)])
@@ -26,6 +30,7 @@ def test_amaneq_read_scalers_uses_the_metis_fastapi_layout(monkeypatch):
 
     monkeypatch.setattr(driver, "read_scaler", read_scaler)
     monkeypatch.setattr(driver, "read_hbf_state", read_hbf_state)
+    monkeypatch.setattr(driver, "read_xadc", fake_xadc)
     device = amaneq_plugin.create_device()
     device.restore_settings({"host": "192.168.2.169", "mezzanine": "both"})
 
@@ -115,6 +120,7 @@ def test_amaneq_heartbeat_frame_state(monkeypatch):
     monkeypatch.setattr(driver, "get_version", get_version)
     monkeypatch.setattr(driver, "set_hbf_state", set_hbf_state)
     monkeypatch.setattr(driver, "read_hbf_state", read_hbf_state)
+    monkeypatch.setattr(driver, "read_xadc", fake_xadc)
     device = amaneq_plugin.create_device()
     device.restore_settings({"host": "192.168.10.16", "mezzanine": "up"})
     asyncio.run(device.poll())
@@ -195,7 +201,7 @@ def test_board_access_is_serialised_across_instances_of_the_same_board(monkeypat
     async def set_hbf_state(host, on):
         return await guarded("hbf-set", on)
 
-    for name, function in (("get_version", get_version), ("read_scaler", read_scaler),
+    for name, function in (("get_version", get_version), ("read_scaler", read_scaler), ("read_xadc", fake_xadc),
                            ("read_hbf_state", read_hbf_state), ("set_hbf_state", set_hbf_state)):
         monkeypatch.setattr(driver, name, function)
     scalers, root = amaneq_plugin.create_device(), amaneq_plugin.create_device()

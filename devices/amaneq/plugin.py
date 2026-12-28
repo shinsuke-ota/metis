@@ -4,13 +4,17 @@ from ipaddress import IPv4Address
 from time import monotonic, time
 from uuid import uuid4
 
+from datetime import datetime, timezone
+
 from devices.base import BaseDevice, DeviceStatus
+from monitor_history import join_source_key
 from . import driver
 
 # One lock per board address, shared by every AMANEQ instance in this node. RBCP sequences such as a
 # scaler latch-and-read must not interleave with other accesses to the same board, even when the board
 # is registered twice (e.g. once as the clock root, once for its scalers).
 BOARD_LOCKS = {}
+XADC_INTERVAL = 10  # seconds between FPGA temperature and voltage reads
 
 
 def board_lock(host):
@@ -33,6 +37,9 @@ class AmaneqDevice(BaseDevice):
         self.read_times = {}
         self.error = ""
         self.hbf_state = None
+        self.tdc_registers = None
+        self.xadc = None
+        self.xadc_at = None
         self.job = None
         self.poll_task = None
         self.job_task = None
@@ -54,6 +61,17 @@ class AmaneqDevice(BaseDevice):
         if self.firmware == driver.HRTDC:
             return ["up", "low"] if self.mezzanine == "both" else [self.mezzanine]
         return ["main"] if self.firmware in driver.TDC_FIRMWARE else []
+
+    def register_specs(self):
+        """TDC register definitions for this board's TDC type, for the screen."""
+        slots = self.slots()
+        kind = "lr" if slots == ["main"] else "hr"
+        return {name: {"label": spec["label"], "address": spec[kind][0], "bytes": spec[kind][1],
+                       "max": spec[kind][2], "write_only": spec.get("write_only", False),
+                       "choices": spec.get("choices"),
+                       "bits": [bit for bit in spec.get("bits", []) if kind == "lr" or not bit.get("lr_only")]
+                       if "bits" in spec else None}
+                for name, spec in driver.TDC_REGISTERS.items()} if slots else {}
 
     def main_inputs(self):
         return driver.MAIN_CHANNELS.get(self.firmware, 128)
@@ -113,6 +131,10 @@ class AmaneqDevice(BaseDevice):
                 self.read_times[slot] = read_at
             self.previous, self.channels, self.scaler_frames = samples, channels, frames
             self.hbf_state = await driver.read_hbf_state(self.host)
+            if self.xadc_at is None or monotonic() - self.xadc_at >= XADC_INTERVAL:
+                self.xadc_at = monotonic()
+                self.xadc = await driver.read_xadc(self.host, [slot for slot in self.slots() if slot != "main"])
+                self.xadc_time = datetime.now(timezone.utc).isoformat()
             self.error = ""
             return readings
         except ConnectionError as exc:
@@ -120,6 +142,7 @@ class AmaneqDevice(BaseDevice):
             self.channels = []
             self.scaler_frames = {}
             self.hbf_state = None
+            self.xadc, self.xadc_at = None, None
             self.error = str(exc)
             raise
 
@@ -181,6 +204,8 @@ class AmaneqDevice(BaseDevice):
                 self.read_times.clear()
                 self.channels, self.firmware, self.version, self.mask = [], None, None, None
                 self.hbf_state = None
+                self.tdc_registers = None
+                self.xadc, self.xadc_at = None, None
                 self.error, self.job = "", None
                 return self.settings()
 
@@ -217,6 +242,26 @@ class AmaneqDevice(BaseDevice):
                 if self.firmware not in driver.FIRMWARE or self.error:
                     raise ValueError("応答している AMANEQ を指定してください")
                 return {"report": await driver.show_mikumari(self.host)}
+
+            if (name == "read_tdc_registers" and not parameters) or (
+                    name == "write_tdc_register" and set(parameters) == {"name", "value"}):
+                slots = self.slots()
+                if not slots or self.error:
+                    raise ValueError("応答している TDC を指定してください")
+                try:
+                    firmware, _ = await driver.get_version(self.host)
+                    if firmware != self.firmware:
+                        raise ConnectionError("ファームウェアが変わりました")
+                    if name == "write_tdc_register":
+                        written = await driver.write_tdc_register(self.host, slots, parameters["name"],
+                                                                  parameters["value"])
+                        self.tdc_registers = {**(self.tdc_registers or {}), parameters["name"]: written}
+                    else:
+                        self.tdc_registers = await driver.read_tdc_registers(self.host, slots)
+                except ConnectionError:
+                    self.tdc_registers = None
+                    raise
+                return {"tdc_registers": self.tdc_registers}
 
             if (name == "read_mask" and not parameters) or (
                 name == "set_mask" and set(parameters) == {"channels", "masked"}
@@ -264,7 +309,19 @@ class AmaneqDevice(BaseDevice):
                            "firmware_id": self.firmware, "version": self.version,
                            "online": self.firmware is not None and not self.error, "error": self.error,
                            "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job,
-                           "hbf_state": self.hbf_state}}
+                           "hbf_state": self.hbf_state, "tdc_registers": self.tdc_registers, "xadc": self.xadc,
+                           "tdc_register_specs": self.register_specs()}}
+
+    def monitor_samples(self):
+        """FPGA temperature and voltages for the monitor history."""
+        samples = []
+        for target, values in (self.xadc or {}).items():
+            for metric, unit in (("temperature", "degC"), ("vccint", "V"), ("vccaux", "V")):
+                if metric in values:
+                    samples.append({"namespace": "amaneq", "source_key": join_source_key("fpga", target),
+                                    "metric": metric, "unit": unit, "value": values[metric],
+                                    "acquired_at": self.xadc_time, "time_source": "node"})
+        return samples
 
     def status(self):
         if self.firmware is None or self.error:

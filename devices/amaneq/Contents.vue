@@ -77,6 +77,7 @@ async function request(operation, parameters) {
     }
     if (operation === 'read_sync') sync.value = result.report;
     if (operation === 'set_hbf_state') data.value = {...data.value, hbf_state: result.hbf_state};
+    if (result && 'tdc_registers' in result) data.value = {...data.value, tdc_registers: result.tdc_registers};
     if (Array.isArray(result.masked_channels)) {
       data.value = {...data.value, masked_channels: result.masked_channels};
       if (operation === 'apply_mask') {
@@ -129,7 +130,38 @@ function applyMasks() {
 }
 function openTab(name) {
   tab.value = name;
-  if (name === 'TDC Settings' && online.value && !busy.value) request('read_mask');
+  if (name === 'TDC Settings' && online.value && !busy.value) {
+    request('read_mask').then(() => request('read_tdc_registers'));
+  }
+}
+const registerDrafts = ref({});
+function registerValue(name) {
+  const values = Object.values(data.value.tdc_registers?.[name] ?? {});
+  return values.length && values.every(value => value === values[0]) ? values[0] : null;
+}
+function draftValue(name) {
+  return registerDrafts.value[name] ?? registerValue(name) ?? 0;
+}
+function canEdit(spec) {
+  return spec.write_only ? online.value : Boolean(data.value.tdc_registers);
+}
+function setDraft(name, value) {
+  registerDrafts.value = {...registerDrafts.value, [name]: value};
+}
+function validDraft(name, spec) {
+  const value = draftValue(name);
+  return Number.isInteger(value) && value >= 0 && value <= spec.max;
+}
+function toggleBit(name, bit) {
+  registerDrafts.value = {...registerDrafts.value, [name]: draftValue(name) ^ bit};
+}
+async function writeRegister(name) {
+  await request('write_tdc_register', {name, value: draftValue(name)});
+  if (!error.value) {
+    const drafts = {...registerDrafts.value};
+    delete drafts[name];
+    registerDrafts.value = drafts;
+  }
 }
 function initialize() {
   if (window.confirm(`${data.value.host} の本体とメザニンをリセットして初期化しますか？`)) {
@@ -261,9 +293,39 @@ onUnmounted(() => stop?.());
           </div>
         </fieldset>
       </div>
+      <div v-if="Object.keys(data.tdc_register_specs ?? {}).length" class="amaneq-registers">
+        <div class="amaneq-mask-actions">
+          <h3>TDC 制御レジスタ</h3>
+          <button type="button" :disabled="busy || !online" @click="request('read_tdc_registers')">再読出し</button>
+        </div>
+        <fieldset v-for="(spec, name) in data.tdc_register_specs" :key="name">
+          <legend>{{ spec.label }} · 0x{{ spec.address.toString(16).toUpperCase() }}</legend>
+          <div class="amaneq-mask-actions">現在値
+            <code v-for="(value, slot) in data.tdc_registers?.[name] ?? {}" :key="slot">{{ slot }}: 0x{{ value.toString(16) }} ({{ value }})</code>
+            <span v-if="!data.tdc_registers?.[name]" role="status">{{ spec.write_only ? '未書き込み' : '未取得' }}</span>
+          </div>
+          <template v-if="spec.bits">
+            <label v-for="bit in spec.bits" :key="bit.name" style="display:block">
+              <input type="checkbox" :checked="(draftValue(name) & bit.bit) !== 0" :disabled="busy || !canEdit(spec)"
+                     @change="toggleBit(name, bit.bit)"> {{ bit.label }} (bit {{ Math.log2(bit.bit) }})
+            </label>
+          </template>
+          <select v-else-if="spec.choices" :value="draftValue(name)" :disabled="busy || !canEdit(spec)"
+                  @change="setDraft(name, Number($event.target.value))">
+            <option v-for="choice in spec.choices" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
+          </select>
+          <label v-else>値（0〜{{ spec.max }}）
+            <input type="number" min="0" :max="spec.max" step="1" :value="draftValue(name)" style="width:8em"
+                   :disabled="busy || !canEdit(spec)" @input="setDraft(name, $event.target.valueAsNumber)">
+          </label>
+          <span v-if="spec.write_only" class="amaneq-mask-note"> 書き込み専用のため、表示は METIS が最後に書いた値です。</span>
+          <button type="button" :disabled="busy || !canEdit(spec) || !validDraft(name, spec) || (!spec.write_only && draftValue(name) === registerValue(name))"
+                  @click="writeRegister(name)">書き込む（0x{{ (draftValue(name) || 0).toString(16) }}）</button>
+        </fieldset>
+      </div>
     </section>
 
-    <section v-else-if="tab === 'Synchronization'">
+    <section v-else-if="tab === 'Synchronization'" data-tab="sync">
       <h3>Heartbeat frame</h3>
       <p>状態 <b>{{ data.hbf_state == null ? '未取得' : data.hbf_state ? 'ON（DAQ running）' : 'OFF（idle）' }}</b>
         <button type="button" :disabled="busy || !data.connected || !data.host" @click="request('set_hbf_state', {on: true})">ON</button>
@@ -276,6 +338,20 @@ onUnmounted(() => stop?.());
     </section>
 
     <section v-else>
+      <h3>FPGA の温度と電源電圧</h3>
+      <p v-if="!data.xadc" role="status">未取得（10 秒ごとに読みます）</p>
+      <table v-else class="amaneq-xadc">
+        <thead><tr><th>FPGA</th><th>温度</th><th>VCCINT</th><th>VCCAUX</th><th>警報</th></tr></thead>
+        <tbody>
+          <tr v-for="(values, target) in data.xadc" :key="target">
+            <th scope="row">{{ {base: '本体', up: 'メザニン Upper', low: 'メザニン Lower'}[target] ?? target }}</th>
+            <td>{{ values.temperature?.toFixed(1) }} °C</td>
+            <td>{{ values.vccint == null ? '—' : values.vccint.toFixed(3) + ' V' }}</td>
+            <td>{{ values.vccaux == null ? '—' : values.vccaux.toFixed(3) + ' V' }}</td>
+            <td>{{ values.alarms.length ? values.alarms.join(', ') : 'なし' }}</td>
+          </tr>
+        </tbody>
+      </table>
       <h3>接続設定</h3>
       <form @submit.prevent="request('configure',{host,mezzanine})">
         <label>ボード IPv4 <input v-model.trim="host" placeholder="192.168.10.10"></label>
