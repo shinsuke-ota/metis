@@ -65,6 +65,18 @@ tbody th{font-weight:500}
 .tile b{overflow-wrap:anywhere}
 .tile .value{font-size:1.7rem;font-weight:600;line-height:1.2}
 .tile .value small{font-size:.95rem;font-weight:400;color:var(--muted)}
+.graph{min-width:0;position:relative}
+.graph figure{margin:0;position:relative}
+.graph figure+figure{margin-top:.8rem}
+.graph svg{display:block}
+.graph text{font-size:12px;fill:var(--muted)}
+.graph .grid{stroke:var(--soft)}
+.graph .cursor{stroke:var(--muted)}
+.graph figcaption{display:flex;flex-wrap:wrap;gap:.2rem 1rem;font-size:.9rem}
+.graph .unit{color:var(--muted);min-width:3rem}
+.graph i{display:inline-block;width:.8rem;height:.8rem;margin-right:.4rem;border-radius:.2rem;vertical-align:-.05rem}
+.graph .tip{position:absolute;top:0;z-index:1;padding:.4rem .6rem;border:1px solid var(--line);border-radius:.4rem;background:#fff;box-shadow:0 2px 8px #1233;font-size:.85rem;pointer-events:none;white-space:nowrap}
+.tile>.graph{display:block;margin-top:auto}
 button,input,select{font:inherit;color:inherit}
 button{padding:.4rem .8rem;border:1px solid #8fa5b2;border-radius:.4rem;background:#fff;color:var(--accent);cursor:pointer}
 button:disabled{opacity:.5;cursor:default}
@@ -91,5 +103,8 @@ button.danger{border-color:#a32526;color:#a32526}
 .panel .choices input{flex:none;width:1.1rem;height:1.1rem;accent-color:var(--accent)}
 .panel label.field input,.panel select{box-sizing:border-box;width:100%;padding:.4rem .6rem;border:1px solid #8fa5b2;border-radius:.4rem;background:#fff}
 .panel button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.panel .picked{display:flex;align-items:center;justify-content:space-between;gap:.5rem;overflow-wrap:anywhere}
+.panel .picked span{min-width:0}
+.panel .picked button{flex:none}
 .notice{padding:.7rem 1.5rem;background:#fff3d6;border-bottom:1px solid #e0c27a}
 @media(max-width:900px){.panel{position:static;max-height:none}}

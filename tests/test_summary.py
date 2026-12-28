@@ -30,7 +30,7 @@ def test_every_plugin_card_builds_from_fresh_monitors():
         fresh = device(f"n:{name}", json.loads(json.dumps(PLUGINS[name]().monitors())), "unknown", plugin=name)
         cards = module.cards([fresh])
         assert cards and json.dumps(cards)
-        list(module.problems(fresh))
+        assert not hasattr(module, "problems") or isinstance(list(module.problems(fresh)), list)
     assert set(summary_page.MODULES) >= {"nestdaq", "amaneq", "iseg", "rph034", "process"}
 
 
@@ -164,7 +164,7 @@ def test_every_plugin_declares_valid_options():
     for name, module in summary_page.MODULES.items():
         fresh = device(f"n:{name}", PLUGINS[name]().monitors(), "unknown", plugin=name)
         for field in module.options([fresh]):
-            assert field["type"] in ("checks", "number") and field["key"] and field["label"]
+            assert field["type"] in ("checks", "number", "select") and field["key"] and field["label"]
 
 
 def test_pages_are_saved_shared_and_guarded(nodes):  # noqa: F811

@@ -9,11 +9,15 @@ import logging
 from collections import Counter
 from time import time
 
+from devices.readings import Readings, Unavailable
 from devices.registry import PLUGINS
-from devices.summary import Options, card, device_cell, row, state_cell, table, text, worst
+from devices.summary import (SPANS, Options, card, device_cell, graph, row, select, series_field, state_cell, table, text,
+                             worst)
 from summary_layout import CardLayout
 
 NODES = "nodes"  # the source name of the card listing the nodes
+GRAPH = "graph"  # the source name of cards showing chosen readings over time
+MAX_SERIES = 24  # on one graph card
 LOG = logging.getLogger(__name__)
 PROBLEM_ORDER = {"critical": 0, "warning": 1, "unknown": 2}
 STATE_TEXT = {"critical": "異常", "warning": "注意", "unknown": "状態が不明"}
@@ -37,13 +41,14 @@ class Summary:
     def __init__(self):
         self.since = {}  # problem key -> (first seen, whether the start itself was seen)
         self.connected = set()  # device and node IDs connected at the last observation
+        self.known_series = {}  # series ID -> (label, unit) as last seen, for devices that are away
 
     @staticmethod
     def devices(node):
         result = []
         for device_id, info in node.catalog().items():
             plugin = info["plugin"].get("plugin_id")
-            if getattr(PLUGINS.get(plugin), "management_plugin", False):
+            if getattr(PLUGINS.get(plugin), "management_plugin", False) and plugin not in MODULES:
                 continue  # these only combine other devices
             result.append({"id": device_id, "name": device_id.split(":")[-1], "node": device_id.split(":")[0],
                            "plugin": plugin, "connected": info["connected"],
@@ -136,6 +141,44 @@ class Summary:
             LOG.exception("summary observation failed")
 
     @staticmethod
+    def graph_series(layout):
+        """The series IDs picked for a graph card."""
+        value = layout.options.get("series")
+        return list(dict.fromkeys(value))[:MAX_SERIES] if isinstance(value, list) else []
+
+    def recorded(self, node, pages):
+        """{series ID: value} now, for all calculated values and whatever the saved graph cards show."""
+        catalog = node.catalog()
+        readings, values = Readings(catalog), {}
+        wanted = {name for page in pages for layout in page.cards or [] if layout.source == GRAPH
+                  for name in self.graph_series(layout)}
+        for device_id, info in catalog.items():
+            if info["plugin"].get("plugin_id") == "calculated_values":
+                wanted.update(f"{device_id}/{key}" for key in readings.of(device_id))
+        for name in wanted:
+            device_id, _, key = name.partition("/")
+            try:
+                values[name] = readings.value(device_id, key)
+            except Unavailable:
+                pass
+        return values
+
+    def graph_card(self, layout, node):
+        catalog = node.catalog()
+        readings, series = Readings(catalog), []
+        for name in self.graph_series(layout):
+            device_id, _, key = name.partition("/")
+            found = readings.of(device_id).get(key)
+            if found:
+                own = catalog[device_id]["plugin"].get("plugin_id") == "calculated_values"
+                label = found[0] if own else f"{device_id.split(':')[-1]} {found[0]}"
+                self.known_series[name] = (label, found[1])
+            series.append((name, *self.known_series.get(name, (name, ""))))
+        blocks = [graph(series, Options(layout.options).span())] if series else [
+            text("右の設定で、グラフにする値を選んでください")]
+        return {"title": "グラフ", "subtitle": "", "wide": True, "state": None, "device_id": None, "blocks": blocks}
+
+    @staticmethod
     def automatic(devices):
         """The cards of a page nobody arranged: every kind of device present, then the nodes."""
         plugins = sorted({d["plugin"] for d in devices},
@@ -147,12 +190,14 @@ class Summary:
         kind = [d for d in devices if d["plugin"] == layout.source]
         return kind if layout.devices is None else [d for d in kind if d["id"] in layout.devices]
 
-    def cards(self, layouts, devices, nodes, reports):
+    def cards(self, layouts, devices, nodes, reports, node=None):
         """Drawable cards; "index" is the position of the layout entry each one came from."""
         result = []
         for index, layout in enumerate(layouts):
             if layout.source == NODES:
                 drawn = [self.node_card(nodes, devices, reports)]
+            elif layout.source == GRAPH:
+                drawn = [self.graph_card(layout, node)]
             else:
                 drawn = self.device_cards(layout, self.members(layout, devices))
             for item in drawn:
@@ -177,6 +222,8 @@ class Summary:
 
     def fields(self, layout, devices):
         """What the editor offers for a card, as declared by its plugin."""
+        if layout.source == GRAPH:
+            return [series_field("series", "グラフにする値"), select("span", "期間", SPANS)]
         build = getattr(MODULES.get(layout.source), "options", None)
         try:
             return build(self.members(layout, devices)) if build else []
@@ -189,7 +236,8 @@ class Summary:
         titles = {layout.source: self.cards([layout], devices, {}, {})[0]["title"]
                   for layout in self.automatic(devices)[:-1]}
         return [*({"source": source, "title": title, "devices": [d["id"] for d in devices if d["plugin"] == source]}
-                  for source, title in titles.items()), {"source": NODES, "title": "ノード", "devices": []}]
+                  for source, title in titles.items()), {"source": NODES, "title": "ノード", "devices": []},
+                {"source": GRAPH, "title": "グラフ", "devices": []}]
 
     @staticmethod
     def plain_card(plugin, devices):
@@ -221,7 +269,7 @@ class Summary:
         # Counts and problems always cover every device, whatever cards the page has.
         result = {"now": time(), "node_id": node.node_id, "counts": counts, "total": len(devices),
                   "problems": self.problems(devices, nodes, reports),
-                  "cards": self.cards(layouts, devices, nodes, reports)}
+                  "cards": self.cards(layouts, devices, nodes, reports, node)}
         if editing:
             result.update(layout=[layout.model_dump() for layout in layouts], sources=self.sources(devices),
                           fields=[self.fields(layout, devices) for layout in layouts])

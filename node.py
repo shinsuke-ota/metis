@@ -11,11 +11,11 @@ from collections import deque
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from urllib.parse import unquote, urlsplit
 
 import websockets
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -28,7 +28,9 @@ from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from monitor_history import SQLiteMonitorHistory, sample_identity
 import summary_layout
-from summary_page import Summary
+from devices.readings import Readings
+from summary_page import MAX_SERIES, Summary
+from trends import KEEP, Trends
 
 ROOT = Path(__file__).resolve().parent
 METIS_VERSION = "0.1.0"
@@ -247,6 +249,7 @@ class Node:
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
         self.summary = Summary()
         self.summary_layout = summary_layout.load()
+        self.trends = Trends(DB_PATH.with_suffix(".trends.sqlite3"))
 
     def bind_plugin_services(self, devices):
         plugins = registrations(self.config)
@@ -487,6 +490,14 @@ class Node:
                 if self.devices.get(instance) is device:
                     await self.forward_monitors(device_id, values, samples)
         await self.update_state()
+
+    async def record_trends(self):
+        try:
+            self.trends.record(self.summary.recorded(self, self.summary_layout.pages))
+            if self.trends.full:
+                await asyncio.to_thread(self.trends.flush)
+        except Exception:  # must never stop the node's monitoring loop
+            log.exception("recording trends failed")
 
     def samples_to_send(self, samples, instance):
         now = monotonic()
@@ -838,6 +849,7 @@ async def lifespan(app):
         while True:
             await node.publish_monitors()
             node.summary.observe(node)
+            await node.record_trends()
             await asyncio.sleep(1)
     tasks = [asyncio.create_task(tick())]
     await node.update_state()
@@ -856,6 +868,7 @@ async def lifespan(app):
             with suppress(asyncio.CancelledError):
                 await app.state.upstream_task
         await node.close_devices()
+        await asyncio.to_thread(node.trends.finish)
 
 
 app = FastAPI(title="Metis", version=METIS_VERSION, lifespan=lifespan)
@@ -883,6 +896,27 @@ async def get_summary(page: str = ""):
         raise HTTPException(404, "このページはありません")
     return {**node.summary.payload(node, shown.cards), "page": {"id": shown.id, "name": shown.name},
             "pages": [{"id": item.id, "name": item.name} for item in pages]}
+
+
+@app.get("/api/readings")
+async def get_readings():
+    """Every number that a graph or a formula can use, by device."""
+    catalog = node.catalog()
+    readings = Readings(catalog)
+    return [{"device_id": device_id, "plugin_id": info["plugin"].get("plugin_id"), "connected": info["connected"],
+             "readings": [{"key": key, "label": label, "unit": unit, "value": value}
+                          for key, (label, unit, value) in found.items()]}
+            for device_id, info in catalog.items() if (found := readings.of(device_id))]
+
+
+@app.get("/api/trends")
+async def get_trends(series: list[str] = Query(max_length=MAX_SERIES), span: int = Query(3600, ge=60, le=KEEP)):
+    """Points [time, mean, low, high] of recorded readings, with null where values are missing."""
+    now, recent = time(), node.trends.snapshot(series)
+
+    def read():
+        return {name: node.trends.points(name, recent[name], span, now) for name in series}
+    return {"now": now, "span": span, "series": await asyncio.to_thread(read)}
 
 
 @app.get("/api/summary/layout")
