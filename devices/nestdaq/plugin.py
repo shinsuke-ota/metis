@@ -274,6 +274,11 @@ class NestDAQDevice(BaseDevice):
     async def op_configure(self, parameters):
         registry_url = parameters.get("registry_url", self.registry_url)
         metrics_url = parameters.get("metrics_url", self.metrics_url)
+        # The screen only sees URLs with the password masked; sending one back unchanged keeps the password.
+        if registry_url == operation_log.mask_text(self.registry_url):
+            registry_url = self.registry_url
+        if metrics_url == operation_log.mask_text(self.metrics_url):
+            metrics_url = self.metrics_url
         separator = parameters.get("separator", self.separator)
         step_timeout = parameters.get("step_timeout", self.step_timeout)
         auto_increment = parameters.get("auto_increment", self.auto_increment)
@@ -746,7 +751,8 @@ class NestDAQDevice(BaseDevice):
                                            "cpu", "ram", "msg_in", "msg_out", "mb_in", "mb_out")}})
         return {"nestdaq": {
             "online": self.online, "error": self.error, "metrics_error": self.metrics_error,
-            "registry_url": self.registry_url, "metrics_url": self.metrics_url,
+            "registry_url": operation_log.mask_text(self.registry_url),
+            "metrics_url": operation_log.mask_text(self.metrics_url),
             "separator": self.separator, "step_timeout": self.step_timeout,
             "auto_increment": self.auto_increment, "polled_at": self.polled_at,
             "hooks": self.run_info["hooks"], "hook_timeout": self.hook_timeout, "stop_to_idle": self.stop_to_idle,

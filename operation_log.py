@@ -11,6 +11,7 @@ Two kinds of entries share one table in the node database:
 """
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -32,6 +33,45 @@ CREATE TABLE IF NOT EXISTS operation_log (
 CREATE INDEX IF NOT EXISTS operation_log_at ON operation_log (at);
 """
 MAX_DETAIL = 2000
+MASK = "***"
+# Parameter names whose values are secrets, whatever the plugin. A manifest can also mark a property
+# "writeOnly": true (as iseg's password is), which the node passes in as the operation's schema.
+SECRET_NAME = re.compile(r"pass(word|wd|phrase)?$|^pw$|secret|token|api[_-]?key|credential|private[_-]?key"
+                         r"|auth(orization)?$", re.IGNORECASE)
+# user:password@ inside a URL, e.g. redis://:pw@host or wss://user:pw@host
+URL_PASSWORD = re.compile(r"(?P<head>\b[a-z][a-z0-9+.-]*://[^\s/@:]*:)[^\s/@]+(?=@)", re.IGNORECASE)
+
+
+def write_only(schema):
+    """Property names marked writeOnly anywhere in a JSON schema."""
+    names = set()
+    if isinstance(schema, dict):
+        for name, sub in (schema.get("properties") or {}).items():
+            if isinstance(sub, dict) and sub.get("writeOnly"):
+                names.add(name)
+        for key in ("properties", "items", "additionalProperties"):
+            value = schema.get(key)
+            children = value.values() if key == "properties" and isinstance(value, dict) else [value]
+            for child in children:
+                names |= write_only(child)
+    return names
+
+
+def mask_text(text):
+    return URL_PASSWORD.sub(lambda match: match.group("head") + MASK, text)
+
+
+def redact(value, hidden=frozenset()):
+    """A copy of value with secret parameters replaced by "***" and URL passwords masked."""
+    if isinstance(value, dict):
+        return {key: (MASK if value[key] not in ("", None) else value[key])
+                if isinstance(key, str) and (key in hidden or SECRET_NAME.search(key))
+                else redact(value[key], hidden) for key in value}
+    if isinstance(value, list):
+        return [redact(item, hidden) for item in value]
+    if isinstance(value, str):
+        return mask_text(value)
+    return value
 
 
 def database():
@@ -43,13 +83,17 @@ def now():
 
 
 def record(kind, device_id, operation, parameters=None, *, operator="", client="",
-           outcome="ok", detail=""):
-    """Append one entry; returns it. Never raises for a full or locked disk."""
+           outcome="ok", detail="", schema=None):
+    """Append one entry; returns it. Never raises for a full or locked disk.
+
+    Secrets never reach the database: see redact(). schema is the operation's parameter schema.
+    """
+    hidden = write_only(schema)
+    if not isinstance(detail, str):
+        detail = json.dumps(redact(detail, hidden), default=str, ensure_ascii=False)
     entry = {"at": now(), "kind": kind, "device_id": device_id, "operation": operation,
-             "parameters": parameters or {}, "operator": operator or "", "client": client or "",
-             "outcome": outcome, "detail": detail if isinstance(detail, str) else json.dumps(detail,
-                                                                                            default=str)}
-    entry["detail"] = entry["detail"][:MAX_DETAIL]
+             "parameters": redact(parameters or {}, hidden), "operator": operator or "", "client": client or "",
+             "outcome": outcome, "detail": mask_text(detail)[:MAX_DETAIL]}
     try:
         with closing(sqlite3.connect(database(), timeout=5)) as db, db:
             db.executescript(SCHEMA)
@@ -85,5 +129,34 @@ def query(limit=100, device_id=None, since=None):
              "detail")
     entries = [dict(zip(names, row)) for row in rows]
     for entry in entries:
-        entry["parameters"] = json.loads(entry["parameters"])
+        # Entries written before redaction existed are masked on the way out as well.
+        entry["parameters"] = redact(json.loads(entry["parameters"]))
+        entry["detail"] = mask_text(entry["detail"])
     return entries
+
+
+def scrub(path=None):
+    """Rewrite stored entries with secrets masked; returns how many rows changed.
+
+    Masking happens on every read anyway; this removes old plain text from the file itself.
+    """
+    changed = 0
+    with closing(sqlite3.connect(path or database(), timeout=5)) as db, db:
+        db.executescript(SCHEMA)
+        for row_id, parameters, detail in db.execute(
+                "SELECT id, parameters, detail FROM operation_log").fetchall():
+            clean = (json.dumps(redact(json.loads(parameters)), default=str), mask_text(detail))
+            if clean != (parameters, detail):
+                db.execute("UPDATE operation_log SET parameters = ?, detail = ? WHERE id = ?", (*clean, row_id))
+                changed += 1
+    if changed:
+        with closing(sqlite3.connect(path or database(), timeout=5)) as db:
+            db.execute("VACUUM")  # drop the old pages that still hold the plain text
+    return changed
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] != ["--scrub"]:
+        sys.exit("usage: NODE_DB=<data-dir>/node.sqlite3 python operation_log.py --scrub")
+    print(f"{scrub()} 件の記録から秘密の値を消しました: {database()}")

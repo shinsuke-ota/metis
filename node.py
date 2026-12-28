@@ -1096,9 +1096,13 @@ async def operate(device_id: str, request: Operation, http: Request):
     operator = (request.operator or http.headers.get("x-metis-operator", ""))[:100].strip()
     client = http.client.host if http.client else ""
 
+    info = node.catalog().get(device_id) or {}
+    declared = (info.get("plugin") or {}).get("operations") or {}
+    schema = (declared.get(request.operation) or {}).get("parameters") if isinstance(declared, dict) else None
+
     async def log(outcome, detail):
         await asyncio.to_thread(operation_log.record, "request", device_id, request.operation, request.parameters,
-                                operator=operator, client=client, outcome=outcome, detail=detail)
+                                operator=operator, client=client, outcome=outcome, detail=detail, schema=schema)
     try:
         result = await node.request(device_id, request.operation, request.parameters, request.timeout)
     except ValueError as exc:
