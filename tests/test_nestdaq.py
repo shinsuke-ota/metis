@@ -343,3 +343,14 @@ def test_reset_to_idle_after_a_failed_start(daq, fake):
     # one RESET DEVICE per instance that could take it; the stuck Sampler-1 got nothing
     assert sorted(p["instances"][0] for p in published if p["command"] == "RESET DEVICE") == \
         ["Sampler:Sampler-0", "Sink:Sink-0"]
+
+
+def test_parameter_db_url_keeps_the_server():
+    import redis
+    from devices.nestdaq.model import with_db
+    assert with_db("tcp://127.0.0.1:6379/0", 2) == "redis://127.0.0.1:6379/2"
+    # ?db= would override the path in redis-py, and a Unix socket keeps its path.
+    for url, expected in (("redis://h:6379?db=0&socket_timeout=3", {"host": "h", "db": 2, "socket_timeout": 3.0}),
+                          ("unix:///tmp/redis.sock?db=0", {"path": "/tmp/redis.sock", "db": 2})):
+        parsed = redis.connection.parse_url(with_db(url, 2))
+        assert {key: parsed[key] for key in expected} == expected
