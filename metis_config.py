@@ -652,6 +652,9 @@ def main(argv=None):
         if not devices and (args.command != "register" or args.only):
             raise ConfigError("対象の機器がありません")
         return {"register": register, "check": check, "apply": apply}[args.command](args, nodes, devices)
+    except BrokenPipeError:  # | head などで表示が途中で閉じられた
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
     except (ConfigError, OSError) as error:
         print(f"設定ファイルの誤り: {error}", file=sys.stderr)
         return 2
