@@ -1,6 +1,7 @@
 // Draws /api/summary. Knows block types (facts, table, tiles, text) but no device types:
-// what a card says is decided in devices/<name>/summary.py.
+// what a card says is decided in devices/<name>/summary.py. Arranging pages is in summary-edit.js.
 import { createApp, h, onUnmounted, ref } from 'vue';
+import { createEditor } from './summary-edit.js';
 
 const NAMES = {critical: '異常', warning: '注意', unknown: '不明', healthy: '正常', undefined: '状態なし'};
 const ICONS = {
@@ -53,7 +54,7 @@ const blocks = {
       h('div', {class: 'sub'}, tile.notes.map(note => h('span', note))),
     ]))),
 };
-const drawCard = (card, now) => h('section', {class: 'card', 'data-wide': card.wide}, [
+const drawCard = (card, now, attrs = {}) => h('section', {class: 'card', 'data-width': card.width, ...attrs}, [
   h('header', [h('h2', card.title), card.blocks.some(b => b.rows?.some(r => r.device_id)) || !card.device_id
     ? h('span', {class: 'sub'}, card.subtitle)
     : h('a', {class: 'sub', href: deviceUrl(card.device_id)}, card.subtitle), stateMark(card.state)]),
@@ -78,36 +79,75 @@ function overview(data, now) {
   ]);
 }
 
+const pageUrl = id => `/summary/${encodeURIComponent(id)}`;
+
 createApp({
   setup() {
+    const pageId = ref(decodeURIComponent(location.pathname.split('/')[2] ?? ''));
     const data = ref(null);
+    const missing = ref(false);
     const received = ref(Date.now());
     const tick = ref(Date.now());
     let timer;
+    let latest = 0;
     let stopped = false;
     async function refresh() {
+      clearTimeout(timer);
+      const request = ++latest;
+      const draft = editor.preview();
       try {
-        const response = await fetch('/api/summary', {signal: AbortSignal.timeout(5000)});
-        if (!response.ok) throw new Error(response.status);
-        data.value = await response.json();
-        received.value = Date.now();
-      } catch (error) { console.error('Summary unavailable', error); }
+        const response = await fetch(draft ? '/api/summary/preview' : `/api/summary?page=${encodeURIComponent(pageId.value)}`, {
+          signal: AbortSignal.timeout(5000),
+          ...(draft && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(draft)}),
+        });
+        if (request !== latest) return;  // the draft changed meanwhile: a newer request is under way
+        missing.value = !draft && response.status === 404;
+        if (missing.value) received.value = Date.now();
+        else {
+          if (!response.ok) throw new Error(response.status);
+          const body = await response.json();
+          if (request !== latest) return;
+          data.value = draft ? {...data.value, ...body} : body;
+          received.value = Date.now();
+          if (!draft) document.title = `${body.page.name} - Metis サマリー`;
+        }
+      } catch (error) {
+        if (request !== latest) return;
+        console.error('Summary unavailable', error);
+      }
       tick.value = Date.now();
       if (!stopped) timer = setTimeout(refresh, 1000);
     }
+    const editor = createEditor({data, refresh, saved(id) {
+      pageId.value = id;
+      history.replaceState(null, '', pageUrl(id));
+    }});
     refresh();
     onUnmounted(() => { stopped = true; clearTimeout(timer); });
     return () => {
       const offline = tick.value - received.value > 4000;
       // Ages use the node's clock, which may differ from this computer's.
       const now = data.value?.now;
+      const editing = editor.active.value;
+      const cards = data.value?.cards.map(card => drawCard(card, now, editing ? editor.cardAttrs(card) : {}));
+      const main = data.value && !missing.value ? h('main', {'data-offline': offline}, [overview(data.value, now),
+        cards.length ? h('div', {class: 'cards'}, cards)
+          : h('p', editing ? '右の「カードを追加」から、載せるものを選んでください。' : 'このページにはまだカードがありません。')]) : null;
       return [
-        h('header', {class: 'top'}, [h('h1', 'Metis サマリー'), h('a', {href: '/'}, '機器の画面'),
-          h('time', new Date(tick.value).toLocaleTimeString('ja-JP'))]),
+        h('header', {class: 'top'}, [h('h1', 'Metis サマリー'),
+          editing ? h('span', '編集中') : [
+            data.value ? h('nav', {'aria-label': 'サマリーのページ'}, data.value.pages.map(page => h('a', {
+              href: pageUrl(page.id), 'aria-current': !missing.value && page.id === data.value.page.id ? 'page' : undefined,
+            }, page.name))) : null,
+            h('a', {href: '/'}, '機器の画面')],
+          h('time', new Date(tick.value).toLocaleTimeString('ja-JP')),
+          data.value && !missing.value ? editor.buttons() : null]),
         offline ? h('p', {class: 'offline', role: 'alert'},
           `METIS と通信できません。下の値は ${new Date(received.value).toLocaleTimeString('ja-JP')} のものです`) : null,
-        data.value ? h('main', {'data-offline': offline}, [overview(data.value, now),
-          h('div', {class: 'cards'}, data.value.cards.map(card => drawCard(card, now)))]) : null,
+        editor.message.value ? h('p', {class: 'notice', role: 'alert'}, editor.message.value) : null,
+        missing.value ? h('main', h('p', ['このページはありません。', h('a', {href: '/summary'}, '最初のページを開く')])) : null,
+        // Nothing may change while a save is under way: it would be lost when the draft is dropped.
+        editing ? h('div', {class: 'editing', inert: editor.busy.value}, [main, editor.panel()]) : main,
       ];
     };
   },

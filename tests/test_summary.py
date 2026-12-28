@@ -6,8 +6,11 @@ import devices.iseg.summary as iseg
 import devices.nestdaq.summary as nestdaq
 import devices.process.summary as process
 import devices.rph034.summary as rph034
+import summary_layout
 import summary_page
 from devices.registry import PLUGINS
+from devices.summary import Options
+from summary_layout import CardLayout
 from summary_page import Summary
 from tests.test_tree import http, nodes, wait_for  # noqa: F401
 
@@ -93,7 +96,8 @@ def test_process_and_rph034():
 
 
 def test_broken_monitors_fall_back_to_a_plain_card():
-    cards = Summary().cards([device("n:a", {"amaneq": {"channels": 5}}, plugin="amaneq")])
+    broken = [device("n:a", {"amaneq": {"channels": 5}}, plugin="amaneq")]
+    cards = Summary().cards([CardLayout(source="amaneq")], broken, {}, {})
     assert cells(cards[0])[0][0] == "n:a"
 
 
@@ -137,3 +141,59 @@ def test_loss_of_a_grandchild_without_devices_is_shown(nodes):  # noqa: F811
     assert (problem["source"], problem["state"]) == ("B", "unknown")
     rows = {row["cells"][0]: row["cells"][1]["state"] for row in get()["cards"][-1]["blocks"][0]["rows"]}
     assert rows["B"] == "unknown"
+
+
+def test_card_options():
+    boards = [device(f"n:a{i}", {"amaneq": {"channels": [{"channel": 0, "rate": 5.0}, {"channel": 1, "rate": 9.0}]}})
+              for i in range(2)]
+    card, = amaneq.cards(boards, Options({"channel:n:a0": 0, "columns": ["hbf", "temperature"]}))
+    assert [c["label"] for c in card["blocks"][0]["columns"]] == ["ボード", "状態", "レート"]
+    assert [row[-1] for row in cells(card)] == ["5 /s (ch 0)", "9 /s (ch 1)"]
+    hv = [device("n:hv", iseg_monitors(2))]
+    assert [c["value"] for c in iseg.options(hv)[1]["choices"]] == ["", "MWDC"]
+    card, = iseg.cards(hv, Options({"groups": [""], "items": ["set"]}))
+    assert [(t["title"], t["notes"]) for t in card["blocks"][0]["items"]] == [("X1", ["0.42 µA"])]
+    rph = [device("n:r", {"rph034": {"channels": [{"channel": n, "label": "", "voltage": n} for n in (1, 2)]}})]
+    card, = rph034.cards(rph, Options({"channels": ["n:r/1"], "columns": ["set", "current"]}))
+    assert [row[:3] for row in cells(card)] == [["n:r", "CH 2", "2"]]
+    daq, = nestdaq.cards([device("n:d", nestdaq_monitors())], Options({"services": ["S"], "facts": ["auto", "elapsed"]}))
+    assert cells(daq, 1) == [] and [i["label"] for i in daq["blocks"][0]["items"]] == ["ラン番号", "状態"]
+
+
+def test_every_plugin_declares_valid_options():
+    for name, module in summary_page.MODULES.items():
+        fresh = device(f"n:{name}", PLUGINS[name]().monitors(), "unknown", plugin=name)
+        for field in module.options([fresh]):
+            assert field["type"] in ("checks", "number") and field["key"] and field["label"]
+
+
+def test_pages_are_saved_shared_and_guarded(nodes):  # noqa: F811
+    node = nodes("A", node_id="A", device_plugin="counter", device_instances=["c1", "c2"])
+    layout = lambda: http("GET", node.url + "/api/summary/layout")[1]
+    put = lambda body: http("PUT", node.url + "/api/summary/layout", body)
+    first = layout()
+    assert first == {"revision": 0, "pages": [{"id": "all", "name": "全体", "cards": None}]}
+    preview = http("POST", node.url + "/api/summary/preview", {"cards": None})[1]
+    assert [item["source"] for item in preview["layout"]] == ["counter", "nodes"]
+    card = {"source": "counter", "devices": ["A:c2", "B:gone"], "title": "左", "width": 3, "options": {}}
+    pages = [*first["pages"], {"id": "daq", "name": "DAQ", "cards": [card]}]
+    assert put({"revision": 0, "pages": pages})[0] == 200
+    assert put({"revision": 0, "pages": first["pages"]})[0] == 409  # someone else saved meanwhile
+    assert len(layout()["pages"]) == 2
+    shown = http("GET", node.url + "/api/summary?page=daq")[1]
+    drawn, = shown["cards"]
+    assert (drawn["title"], drawn["width"], [row[0] for row in cells(drawn)]) == ("左", 3, ["c2"])
+    assert "B:gone" in drawn["blocks"][-1]["text"]
+    assert shown["total"] == 2  # counts cover devices without a card
+    assert http("GET", node.url + "/api/summary?page=none")[0] == 404
+    for wrong in ([], [pages[0], pages[0]], [{"id": "あ", "name": "x"}], [{"id": "x", "name": " "}]):
+        assert put({"revision": 1, "pages": wrong})[0] == 422
+    log = http("GET", node.url + "/api/operation-log")[1]
+    assert [entry["operation"] for entry in log].count("save_summary_layout") == 1
+
+
+def test_layout_survives_a_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("NODE_DB", str(tmp_path / "n.sqlite3"))
+    page = summary_layout.PageLayout(id="hv", name="HV", cards=[CardLayout(source="iseg", options={"groups": ["X"]})])
+    saved = summary_layout.save(summary_layout.Layout(pages=[page]), summary_layout.load())
+    assert saved.revision == 1 and summary_layout.load() == saved

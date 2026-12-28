@@ -2,7 +2,8 @@
 
 A plugin takes part by adding devices/<name>/summary.py with any of:
 
-* ``cards(devices)``: a list of cards for all connected or remembered devices of the plugin.
+* ``cards(devices, options)``: a list of cards for the given devices of the plugin.
+* ``options(devices)``: fields the editor offers for such a card, from checks() and number_field().
 * ``problems(device)``: ``(key, state, text)`` tuples explaining a device that is not healthy.
 * ``ORDER``: position of its cards on the page (default 100).
 
@@ -27,6 +28,36 @@ def number(value, digits=0, unit=""):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "—"
     return f"{value:,.{digits}f}" + (f" {unit}" if unit else "")
+
+
+class Options:
+    """What the person who arranged the page chose for one card."""
+
+    def __init__(self, values=None):
+        self.values = values or {}
+
+    def hidden(self, key):
+        """Choices of a checks() field that were unticked. Storing these, rather than the ticked
+        ones, makes channels and groups that appear later visible."""
+        value = self.values.get(key)
+        return set(value) if isinstance(value, list) else set()
+
+    def number(self, key):
+        value = self.values.get(key)
+        return value if isinstance(value, int) else None
+
+
+DEFAULTS = Options()
+
+
+def checks(key, label, choices):
+    """A list of tick boxes, all ticked at first. choices: (value, label) pairs."""
+    return {"type": "checks", "key": key, "label": label,
+            "choices": [{"value": value, "label": text} for value, text in choices]}
+
+
+def number_field(key, label, placeholder, maximum):
+    return {"type": "number", "key": key, "label": label, "placeholder": placeholder, "max": maximum}
 
 
 def total(values):
@@ -60,10 +91,15 @@ def fact(label, value=None, size="normal", **clock):
     return {"label": label, "value": value, "size": size, **clock}
 
 
-def table(columns, rows):
-    """columns: "name", or ">name" for right-aligned numbers. rows: from row()."""
-    return {"type": "table", "rows": rows,
-            "columns": [{"label": c.lstrip(">"), "right": c.startswith(">")} for c in columns]}
+def table(columns, rows, hidden=()):
+    """columns: "name", or ">name" for right-aligned numbers. rows: from row().
+
+    A column given as (key, name) is left out when hidden contains its key.
+    """
+    columns = [c if isinstance(c, tuple) else (None, c) for c in columns]
+    keep = [i for i, (key, _) in enumerate(columns) if key is None or key not in hidden]
+    return {"type": "table", "rows": [{**r, "cells": [r["cells"][i] for i in keep]} for r in rows],
+            "columns": [{"label": columns[i][1].lstrip(">"), "right": columns[i][1].startswith(">")} for i in keep]}
 
 
 def row(cells, device=None, link=False):

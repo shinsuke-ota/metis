@@ -1,9 +1,16 @@
 """NestDAQ on the summary page: one card per NestDAQ, with its run and services."""
-from devices.summary import card, fact, facts, number, row, state_cell, table, text, total
+from devices.summary import DEFAULTS, card, checks, fact, facts, number, row, table, text, total
 
 ORDER = 10
 JOBS = {"start_run": "ラン開始", "stop_run": "ラン停止", "run_hook": "スクリプト実行",
         "auto_run_change": "auto run（ラン切り替え）", "reset_to_idle": "IDLE に戻す"}
+
+
+def options(devices):
+    services = {s["service"] for d in devices for s in (d["monitors"].get("nestdaq") or {}).get("services") or []}
+    return [checks("facts", "ランの情報", [("elapsed", "開始からの経過"), ("auto", "auto run"), ("comment", "コメント")]),
+            checks("columns", "サービスの項目", [("in", "入力"), ("out", "出力"), ("cpu", "最大 CPU")]),
+            checks("services", "サービス", [(name, name) for name in sorted(services)])]
 
 
 def unix(value):
@@ -27,8 +34,8 @@ def service_row(service):
                 number(max(cpu, default=None), 0, "%")])
 
 
-def cards(devices):
-    result = []
+def cards(devices, chosen=DEFAULTS):
+    hidden, result = chosen.hidden("facts"), []
     for device in devices:
         data = device["monitors"].get("nestdaq") or {}
         services = data.get("services") or []
@@ -46,13 +53,16 @@ def cards(devices):
         else:
             auto = fact("auto run", "有効")
         blocks = [facts(run, fact("状態", {"badge": state, "text": state}, "medium"),
-                        fact("開始からの経過", since=started, size="medium") if live and running and started else None,
-                        auto, fact("コメント", data["run_comment"]) if data.get("run_comment") else None)]
+                        fact("開始からの経過", since=started, size="medium") if live and running and started and "elapsed" not in hidden else None,
+                        auto if "auto" not in hidden else None,
+                        fact("コメント", data["run_comment"])
+                        if data.get("run_comment") and "comment" not in hidden else None)]
         job = data.get("job") or {}
         if job.get("status") == "running":
             blocks.append(text(f"{JOBS.get(job['operation'], job['operation'])}の実行中：{job.get('step') or ''}"))
-        blocks.append(table(["サービス", "状態", ">入力 MB/s", ">出力 MB/s", ">最大 CPU"],
-                            [{**service_row(s), "stale": not live} for s in services]))
+        blocks.append(table(["サービス", "状態", ("in", ">入力 MB/s"), ("out", ">出力 MB/s"), ("cpu", ">最大 CPU")],
+                            [{**service_row(s), "stale": not live} for s in services
+                             if s["service"] not in chosen.hidden("services")], chosen.hidden("columns")))
         if not services:
             blocks.append(text("プロセスが見つかりません"))
         result.append(card("NestDAQ", [device], blocks, wide=True))

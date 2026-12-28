@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import websockets
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -27,6 +27,7 @@ from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from monitor_history import SQLiteMonitorHistory, sample_identity
+import summary_layout
 from summary_page import Summary
 
 ROOT = Path(__file__).resolve().parent
@@ -245,6 +246,7 @@ class Node:
         self.child_states = {}  # direct child ID -> last state and connection flag
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
         self.summary = Summary()
+        self.summary_layout = summary_layout.load()
 
     def bind_plugin_services(self, devices):
         plugins = registrations(self.config)
@@ -867,13 +869,52 @@ async def index():
 
 
 @app.get("/summary")
-async def summary_page():
+@app.get("/summary/{page_id}")
+async def summary_page(page_id: str = ""):
     return FileResponse(ROOT / "static/summary.html")
 
 
 @app.get("/api/summary")
-async def get_summary():
-    return node.summary.payload(node)
+async def get_summary(page: str = ""):
+    """One page of the summary; the first page when none is named."""
+    pages = node.summary_layout.pages
+    shown = next((item for item in pages if item.id == page), None) if page else pages[0]
+    if shown is None:
+        raise HTTPException(404, "このページはありません")
+    return {**node.summary.payload(node, shown.cards), "page": {"id": shown.id, "name": shown.name},
+            "pages": [{"id": item.id, "name": item.name} for item in pages]}
+
+
+@app.get("/api/summary/layout")
+async def get_summary_layout():
+    return node.summary_layout
+
+
+class SummaryPreview(BaseModel):
+    cards: list[summary_layout.CardLayout] | None = None
+
+
+@app.post("/api/summary/preview")
+async def preview_summary(draft: SummaryPreview):
+    """Cards of an unsaved page, with the choices the editor offers. Stores nothing."""
+    return node.summary.payload(node, draft.cards, editing=True)
+
+
+@app.put("/api/summary/layout")
+async def put_summary_layout(layout: summary_layout.Layout, http: Request):
+    before = {page.id: page for page in node.summary_layout.pages}
+    try:
+        node.summary_layout = summary_layout.save(layout, node.summary_layout)
+    except summary_layout.LayoutConflict as error:
+        raise HTTPException(409, str(error)) from None
+    changed = [page.name for page in layout.pages if before.get(page.id) != page]
+    removed = [page.name for key, page in before.items() if key not in {item.id for item in layout.pages}]
+    await asyncio.to_thread(
+        operation_log.record, "request", f"{node.node_id}:summary", "save_summary_layout",
+        {"changed_pages": changed, "removed_pages": removed},
+        operator=unquote(http.headers.get("x-metis-operator", ""))[:100].strip(),
+        client=http.client.host if http.client else "")
+    return node.summary_layout
 
 
 @app.get("/setup")
