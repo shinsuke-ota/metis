@@ -1,0 +1,89 @@
+{
+  "plugin_id": "mail_notify",
+  "version": "0.1.0",
+  "title": "Mail Notify",
+  "entry": "mail_notify.js",
+  "operations": {
+    "configure": {
+      "description": "メール通知の送信先と条件を設定",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "通知を送る"
+          },
+          "smtp_host": {
+            "type": "string",
+            "description": "SMTP サーバー（RCNP では所内リレー）"
+          },
+          "smtp_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "security": {
+            "type": "string",
+            "enum": [
+              "none",
+              "starttls",
+              "ssl"
+            ]
+          },
+          "username": {
+            "type": "string",
+            "description": "空なら認証しない"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "空なら保存済みのものを使う"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50
+          },
+          "cooldown_sec": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 86400
+          },
+          "delay_sec": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 3600
+          },
+          "watch": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "description": "監視するデバイス ID（node や node:* も可）。空ならすべて"
+          },
+          "notify_recovery": {
+            "type": "boolean"
+          },
+          "subject_prefix": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "send_test": {
+      "description": "テストメールを送る",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  }
+}
