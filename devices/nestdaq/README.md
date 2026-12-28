@@ -2,6 +2,8 @@
 
 [NestDAQ](https://github.com/spadi-alliance/nestdaq) の FairMQ プロセス群を、NestDAQ の Redis に直接つないで監視・制御します。NestDAQ 付属の daq-webctl と同じキーとチャネルを使うので、両方を同時に使えます。
 
+仕様策定の方針（理念）と仕様は [SPEC.md](SPEC.md) にまとめています。
+
 ## 設定
 
 ノードの担当デバイスを `nestdaq` にし、画面の「接続設定」または `configure` 操作で次を指定します。
