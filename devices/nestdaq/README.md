@@ -77,3 +77,10 @@
 redis-server --port 6379 &
 python tests/fake_nestdaq.py --redis redis://127.0.0.1:6379/0 --metrics redis://127.0.0.1:6379/1 --delay 0.3 Sampler=2 Sink=1
 ```
+
+## 止まったときに IDLE に戻す（reset_to_idle）
+
+ジョブが失敗してプロセスの状態がそろわないときは、画面の「IDLE に戻す」（`reset_to_idle`）を使います。RUNNING には STOP、READY には RESET TASK、DEVICE READY には RESET DEVICE を、インスタンスごとに送ります。
+遷移の途中（INITIALIZING TASK など）で止まったプロセスはコマンドを受け付けないので対象外です。名前を報告するので、そのプロセスを再起動してください。
+
+AmQStrTdcSampler は InitTask で FEMInfo を STFBuilder へ送り終えるまで、STFBuilder は受け取るまで待ち続けます（nestdaq-user-impl、時間切れなし）。両者のチャネルがつながっていないと、2 つとも INITIALIZING TASK のまま止まります。

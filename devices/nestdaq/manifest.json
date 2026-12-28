@@ -434,6 +434,14 @@
         "properties": {},
         "required": []
       }
+    },
+    "reset_to_idle": {
+      "description": "動かせるプロセスを IDLE に戻す（RUNNING は STOP、READY は RESET TASK、DEVICE READY は RESET DEVICE をインスタンスごとに送る）。遷移の途中で止まったプロセスは対象外で、名前を報告する",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
     }
   }
 }

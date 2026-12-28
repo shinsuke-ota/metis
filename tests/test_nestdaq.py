@@ -323,3 +323,21 @@ def test_device_parameters(daq, fake, redis_url):
     redis_cli(redis_url, "-n", "2", "set", "parameters:Plain", "a")
     status, body = operate(daq, "set_parameter", name="Plain", field="x", value="1")
     assert status == 400 and "ハッシュ" in body["detail"]  # only hashes are edited
+
+
+def test_reset_to_idle_after_a_failed_start(daq, fake):
+    fake("Sampler=2", "Sink=1", stuck=["Sampler-1"])
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}, "Sink": {"IDLE": 1}})
+    assert operate(daq, "start_run")[0] == 200
+    wait_for(lambda: monitor(daq)["job"]["status"] == "failed", timeout=20)
+    assert counts(daq) == {"Sampler": {"DEVICE READY": 1, "IDLE": 1}, "Sink": {"DEVICE READY": 1}}
+    status, body = operate(daq, "reset_to_idle")
+    assert status == 200 and body["status"] == "accepted"
+    job = wait_for(lambda: monitor(daq)["job"] if monitor(daq)["job"]["status"] != "running" else None, timeout=20)
+    assert job["operation"] == "reset_to_idle" and job["status"] == "succeeded", job
+    assert counts(daq) == {"Sampler": {"IDLE": 2}, "Sink": {"IDLE": 1}}
+    published = [entry["parameters"] for entry in http("GET", daq.url + "/api/operation-log?limit=50")[1]
+                 if entry["operation"] == "publish"]
+    # one RESET DEVICE per instance that could take it; the stuck Sampler-1 got nothing
+    assert sorted(p["instances"][0] for p in published if p["command"] == "RESET DEVICE") == \
+        ["Sampler:Sampler-0", "Sink:Sink-0"]

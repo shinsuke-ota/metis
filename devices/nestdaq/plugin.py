@@ -456,6 +456,48 @@ class NestDAQDevice(BaseDevice):
             raise ValueError("RUNNING のプロセスがありません")
         return self.start_job("stop_run", self.run_stop(services, increment), current)
 
+    async def op_reset_to_idle(self, parameters):
+        """Bring every process that can still move back to IDLE, leaving stuck ones to be restarted."""
+        self.refuse_if_busy()
+        if not self.instances:
+            raise ValueError("NestDAQ プロセスが見つかりません")
+        return self.start_job("reset_to_idle", self.reset_to_idle(), dict(self.instances))
+
+    async def reset_to_idle(self):
+        """RUNNING → STOP, READY → RESET TASK, DEVICE READY → RESET DEVICE, one instance at a time.
+
+        A process inside a transition (for example INITIALIZING TASK in a device's InitTask loop)
+        cannot take a command; it is left alone and named so that it can be restarted.
+        """
+        self.expected = set()  # processes may legitimately disappear while being reset by hand
+        steps = (("RUNNING", "STOP", ("READY",)), ("READY", "RESET TASK", ("DEVICE READY",)),
+                 ("DEVICE READY", "RESET DEVICE", ("IDLE",)))
+        for state, command, after in steps:
+            self.instances = await model.read_instances(self.client(), self.separator)
+            targets = sorted(key for key, item in self.instances.items() if item["state"] == state)
+            if not targets:
+                continue
+            self.job["step"] = f"{command}（{len(targets)} 個）"
+            for service, instance in targets:
+                await self.publish(command, [service], [f"{service}{self.separator}{instance}"])
+            deadline = asyncio.get_running_loop().time() + self.step_timeout
+            while True:
+                self.instances = await model.read_instances(self.client(), self.separator)
+                behind = {f"{service}{self.separator}{instance}": self.instances[(service, instance)]["state"]
+                          for service, instance in targets if (service, instance) in self.instances
+                          and self.instances[(service, instance)]["state"] not in after
+                          and self.instances[(service, instance)]["state"] != "IDLE"}
+                if not behind or asyncio.get_running_loop().time() > deadline:
+                    break
+                await asyncio.sleep(WAIT_INTERVAL)
+        self.instances = await model.read_instances(self.client(), self.separator)
+        left = {f"{service}{self.separator}{instance}": item["state"]
+                for (service, instance), item in self.instances.items() if item["state"] != "IDLE"}
+        if left:
+            raise JobFailed("IDLE に戻せなかったプロセスがあります（遷移の途中で止まっているものは、プロセスの再起動が必要です）: "
+                            + self.describe(left))
+        return "すべてのプロセスを IDLE に戻しました"
+
     async def op_cancel_job(self, parameters):
         if not self.job_running():
             raise ValueError("実行中のジョブはありません")
@@ -627,7 +669,12 @@ class NestDAQDevice(BaseDevice):
             if "ERROR" in behind.values():
                 raise JobFailed(f"{label} に失敗: ERROR 状態のプロセス {self.describe(behind)}")
             if asyncio.get_running_loop().time() > deadline:
-                raise JobFailed(f"{self.step_timeout:g} 秒以内に {label} になりませんでした: {self.describe(behind)}")
+                hint = ""
+                if "INITIALIZING TASK" in behind.values():
+                    hint = ("。INITIALIZING TASK のプロセスはデバイスの InitTask の中で止まっています（AmQStrTdcSampler と"
+                            " STFBuilder は FEMInfo の送受信が終わるまで待ち続けます）。このプロセスは状態遷移コマンドを"
+                            "受け付けないので、再起動してから「IDLE に戻す」を使ってください")
+                raise JobFailed(f"{self.step_timeout:g} 秒以内に {label} になりませんでした: {self.describe(behind)}{hint}")
             await asyncio.sleep(WAIT_INTERVAL)
 
     @staticmethod

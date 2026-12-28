@@ -21,7 +21,7 @@ const hookDrafts = ref({});
 const hookNames = { pre_start: '開始前 (pre-start)', post_start: '開始後 (post-start)', pre_stop: '停止前 (pre-stop)', post_stop: '停止後 (post-stop)' };
 const snapshotDraft = ref(null);
 const snapshotContent = ref('');
-const jobNames = { start_run: 'ラン開始', stop_run: 'ラン停止', run_hook: 'スクリプト実行', auto_run_change: 'auto run（ラン切り替え）' };
+const jobNames = { start_run: 'ラン開始', stop_run: 'ラン停止', run_hook: 'スクリプト実行', auto_run_change: 'auto run（ラン切り替え）', reset_to_idle: 'IDLE に戻す' };
 const autoRunMinutes = ref('');
 const hbfDraft = ref(null);
 const nowSec = ref(Date.now() / 1000);
@@ -211,6 +211,11 @@ function sendCommand() {
     r => `${r.command} を送りました（受信プロセス数 ${r.receivers}）。`);
 }
 
+function resetToIdle() {
+  if (!confirm('READY のプロセスに RESET TASK、DEVICE READY のプロセスに RESET DEVICE を送って IDLE に戻しますか？遷移の途中で止まっているプロセスには送りません。')) return;
+  run('reset_to_idle', {}, () => '受け付けました。結果はジョブ欄に出ます。');
+}
+
 function setComment() {
   run('set_run_comment', { comment: commentDraft.value }, () => 'ランコメントを設定しました。')
     .then(result => { if (result) commentDraft.value = ''; });
@@ -383,6 +388,10 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
           <span v-if="job.message"> — {{ job.message }}</span>
           <small> ({{ time(job.started_at) }})</small>
           <button v-if="jobRunning" type="button" :disabled="busy" @click="run('cancel_job', {}, () => '待機を中止しました。')">待機を中止</button>
+        </div>
+        <div v-if="!jobRunning && !anyRunning && online && data.summary !== 'IDLE' && instanceCount" class="nestdaq-row">
+          <span>IDLE 以外のプロセスがあります。</span>
+          <button type="button" :disabled="busy" @click="resetToIdle">IDLE に戻す</button>
         </div>
       </div>
     </section>
