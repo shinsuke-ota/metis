@@ -2,6 +2,8 @@
 
 [NestDAQ](https://github.com/spadi-alliance/nestdaq) の FairMQ プロセス群を、NestDAQ の Redis に直接つないで監視・制御します。NestDAQ 付属の daq-webctl と同じキーとチャネルを使うので、両方を同時に使えます。
 
+仕様策定の方針（理念）と仕様は [SPEC.md](SPEC.md) にまとめています。
+
 ## 設定
 
 ノードの担当デバイスを `nestdaq` にし、画面の「接続設定」または `configure` 操作で次を指定します。
@@ -84,3 +86,10 @@ python tests/fake_nestdaq.py --redis redis://127.0.0.1:6379/0 --metrics redis://
 遷移の途中（INITIALIZING TASK など）で止まったプロセスはコマンドを受け付けないので対象外です。名前を報告するので、そのプロセスを再起動してください。
 
 AmQStrTdcSampler は InitTask で FEMInfo を STFBuilder へ送り終えるまで、STFBuilder は受け取るまで待ち続けます（nestdaq-user-impl、時間切れなし）。両者のチャネルがつながっていないと、2 つとも INITIALIZING TASK のまま止まります。
+
+## デバイスパラメータ
+
+`parameters:<サービス名>` と `parameters:<インスタンス ID>` のハッシュ（ParameterConfigPlugin が InitTask で読む値）を一覧・編集します。
+読み先は設定の「パラメータの Redis」です。プロセスに渡している `--parameter-config-uri` と同じ URL を入れてください。
+nestdaq の `start_device.sh` と `mq-param.sh` の既定は DB 2（`redis://127.0.0.1:6379/2`）です。
+空欄のときは daq_service の Redis（通常 DB 0）をそのまま読むので、既定の構成では一覧が空になります。

@@ -618,7 +618,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
       <form @submit.prevent="saveSettings">
         <label>daq_service の Redis<input v-model="settings.registry_url" required placeholder="redis://127.0.0.1:6379/0"></label>
         <label>メトリクスの Redis（空欄で読まない）<input v-model="settings.metrics_url" placeholder="redis://127.0.0.1:6379/1"></label>
-        <label>パラメータの Redis（空欄で上と同じ daq_service の Redis）<input v-model="settings.parameters_url" placeholder="redis://127.0.0.1:6379/2"></label>
+        <label>パラメータの Redis（start_device.sh の --parameter-config-uri と同じ URL。nestdaq の既定は DB 2。空欄だと上の daq_service の Redis をそのまま読みます）<input v-model="settings.parameters_url" placeholder="redis://127.0.0.1:6379/2"></label>
         <label>区切り文字<input v-model="settings.separator" maxlength="3" size="3"></label>
         <label>各段階の待ち時間（秒）<input v-model="settings.step_timeout" type="number" min="1" max="3600"></label>
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.auto_increment" type="checkbox"> 停止後にラン番号を 1 増やす</label>
