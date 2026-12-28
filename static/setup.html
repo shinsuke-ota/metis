@@ -41,6 +41,11 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 <label>操作のタイムアウト（秒） <input name="request_timeout" type="number" min="0.001" max="3600" step="any" required></label>
 <p>このノードから下位ノードへ転送する操作の応答待ち時間です。経由するノードごとに少しずつ短くして転送します。API では <code>timeout</code> で操作ごとに指定できます。</p>
 </fieldset>
+<fieldset>
+<legend>プログラムの実行</legend>
+<label>プログラムを実行できるディレクトリ（1 行に 1 つ）<br><textarea name="allowed_program_dirs" rows="3" cols="50" placeholder="例：/opt/nestdaq/bin" spellcheck="false"></textarea></label>
+<p>プロセス管理プラグインと NestDAQ の pre/post スクリプトは、このホストの、ここに挙げたディレクトリの中のプログラムだけを実行します。空欄なら何も実行しません。この画面は誰でも開けるので、実行してよいスクリプトだけを置いたディレクトリを指定してください。<span id="env-dirs"></span></p>
+</fieldset>
 <button type="submit">設定を保存</button>
 </form><p id="message" role="status"></p><p><a href="/">デバイス画面へ</a></p></main>
 <script type="module">
@@ -105,6 +110,10 @@ async function load() {
     for (const key of ['monitor_db', 'monitor_mode', 'monitor_interval', 'request_timeout']) {
       form.elements[key].value = data[key];
     }
+    form.elements.allowed_program_dirs.value = (data.allowed_program_dirs ?? []).join('\n');
+    if (data.environment_program_dirs?.length) {
+      document.getElementById('env-dirs').textContent = `環境変数 METIS_PROCESS_ALLOWED_DIRS による許可：${data.environment_program_dirs.join(', ')}`;
+    }
     const catalog = await fetch('/api/devices', {cache: 'no-store'});
     if (!catalog.ok) throw new Error(`HTTP ${catalog.status}`);
     const devices = await catalog.json();
@@ -126,6 +135,7 @@ form.addEventListener('submit', async event => {
   try {
     const dataToSave = Object.fromEntries(new FormData(form));
     dataToSave.device_instances = dataToSave.device_instances.split(',').map(id => id.trim()).filter(Boolean);
+    dataToSave.allowed_program_dirs = dataToSave.allowed_program_dirs.split('\n').map(dir => dir.trim()).filter(Boolean);
     const entries = Array.from(managers.children, row => [row.querySelector('input').value.trim(), row.querySelector('select').value]);
     if (new Set(entries.map(([id]) => id)).size !== entries.length) throw new Error('管理インスタンス ID が重複しています');
     dataToSave.management_plugins = Object.fromEntries(entries);

@@ -35,7 +35,7 @@ createApp({
               async request(operation, parameters = {}) {
                 const response = await fetch(`${base}/operations`, {
                   method: 'POST', headers: {'Content-Type': 'application/json'},
-                  body: JSON.stringify({operation, parameters}),
+                  body: JSON.stringify({operation, parameters, operator: localStorage.getItem('metis-operator') || undefined}),
                 });
                 if (!response.ok) {
                   const error = await response.json().catch(() => null);

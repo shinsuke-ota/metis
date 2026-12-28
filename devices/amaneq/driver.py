@@ -9,8 +9,18 @@ HEADER = Struct("!BBBBI")
 RBCP_PORT = 4660
 RBCP_TIMEOUT = 0.25
 REGISTER_BYTE_STEP = 0x10000
-FIRMWARE = {0x60C4: "Str-LRTDC", 0x61C4: "Str-LRTDC-10G", 0xC480: "Str-HRTDC"}
+FIRMWARE = {0x60C4: "Str-LRTDC", 0x61C4: "Str-LRTDC-10G", 0xC480: "Str-HRTDC",
+            0xF000: "MikumariClock-Root", 0xF100: "MikumariClock-Hub"}
 HRTDC = 0xC480
+# Firmware whose TDC and scaler sit on the main board, with the Str-LRTDC register map, and the number of
+# main inputs. MikumariClock-Root/Hub carry Str-LRTDC's Streaming TDC and Scaler with 64 inputs
+# (AMANEQ user guide: "入力チャンネル数が異なること以外は Str-LRTDC と同様… レジスタアドレスも全く同じ").
+MAIN_CHANNELS = {0x60C4: 128, 0x61C4: 128, 0xF000: 64, 0xF100: 64}
+TDC_FIRMWARE = (*MAIN_CHANNELS, HRTDC)
+# MIKUMARI Utility kAddrHbfState (hul-common-lib RegisterMapCommon.hh), as set_hbfstate writes it.
+# 1 = heartbeat frames in DAQ running state, 0 = idle. Only the root of the clock network decides;
+# the state reaches the other boards through LACCP. A standalone board is always on.
+HBF_STATE = 0x00B00000
 SYSTEM_WORDS = 18
 COUNTER_MODULUS = 1 << 32
 FRAME_MODULUS = 1 << 24
@@ -175,14 +185,20 @@ class Board:
             await asyncio.sleep(0.001)
         raise ConnectionError("スケーラーをラッチできませんでした")
 
-    async def read_scr(self):
-        """Str-LRTDC 系本体のフリーランスケーラー 128 ch をラッチして読む。
+    async def read_scr(self, channels=128):
+        """Str-LRTDC 系本体のフリーランスケーラーをラッチして読む。
 
-        戻り値は (24 bit ハートビートフレーム番号, 稼働時間カウンタの生値, CH 0–127 の積算値)。
+        戻り値は (24 bit ハートビートフレーム番号, 稼働時間カウンタの生値, CH 0– の積算値)。
+        channels は期待するチャンネル数。None ならボードの kAddrNumCh が示す数をそのまま使う
+        （MikumariClock-Root/Hub はチャンネル数が公開資料に書かれていないため）。
         通信失敗やスケーラーデータ異常時は ConnectionError。
         """
         size = await self.read_register(0x80200000)
-        validate_scaler_size(size, 128)
+        if channels is None:
+            if size <= SYSTEM_WORDS:
+                raise ConnectionError(f"スケーラーデータ長が不正です: {size} words")
+        else:
+            validate_scaler_size(size, channels)
         await self._latch(self.read_register, self.write_register, 0x80000000, 0x80100000, 0x80300000)
         data = bytearray()
         for offset in range(0, size * 4, 128):
@@ -307,6 +323,24 @@ async def get_version(host):
         return await board.get_version()
 
 
+async def read_hbf_state(host):
+    """host の heartbeat frame 状態レジスタを読み、True（on）/ False（off）を返す。"""
+    with connect(host) as board:
+        return bool(await board.read_register(HBF_STATE) & 1)
+
+
+async def set_hbf_state(host, on):
+    """set_hbfstate と同じく heartbeat frame 状態を on/off にし、読み戻して確かめる。
+
+    読み戻しが一致しなければ ConnectionError。
+    """
+    with connect(host) as board:
+        await board.write_register(HBF_STATE, 1 if on else 0)
+        if bool(await board.read_register(HBF_STATE) & 1) != bool(on):
+            raise ConnectionError("heartbeat frame 状態の読み戻しが一致しません")
+    return bool(on)
+
+
 async def show_mikumari(host):
     """host の MIKUMARI ポート診断結果を表示用文字列で返す。
 
@@ -316,7 +350,7 @@ async def show_mikumari(host):
         return await board.show_mikumari()
 
 
-async def read_scaler(host, slot):
+async def read_scaler(host, slot, firmware=None):
     """host の指定スケーラーをラッチして、そのサンプルを返す。
 
     slot は Str-LRTDC 系なら "main"、HRTDC なら "up" または "low"。
@@ -325,7 +359,7 @@ async def read_scaler(host, slot):
     """
     with connect(host) as board:
         if slot == "main":
-            return await board.read_scr()
+            return await board.read_scr(128 if firmware in (None, 0x60C4, 0x61C4) else None)
         return await board.read_mzn_scr(slot)
 
 
@@ -350,18 +384,19 @@ def channel_rates(previous, current):
     return [((count - old) % COUNTER_MODULUS) / elapsed for old, count in zip(previous[2], counts)]
 
 
-def mask_registers(slots):
+def mask_registers(slots, channels=128):
     """slots に対応する (先頭 CH 番号, メザニン指定の引数タプル, アドレス) の一覧を返す。
 
     Str-LRTDC 系には ["main"]、HRTDC には装着済みの "up" / "low" のリストを渡す。
     """
     if slots == ["main"]:
+        # kTdcMaskMainU/MainD (0–63) and, on 128-input firmware, kTdcMaskMznU/MznD (64–127)
         return [(channel, (), 0x10000000 + (channel // 32 << 20))
-                for channel in range(0, 128, 32)]
+                for channel in range(0, channels, 32)]
     return [(0 if slot == "up" else 32, (slot,), 0x2040) for slot in slots]
 
 
-async def update_mask(host, slots, channels, masked, *, replacement=None, unmask_channels=()):
+async def update_mask(host, slots, channels, masked, *, replacement=None, unmask_channels=(), inputs=128):
     """host の channels を masked=True でマスクし、False で解除する。
 
     slots は mask_registers と同じ形式。CH 番号は本体 0–127、HRTDC 上 0–31、下 32–63。
@@ -373,7 +408,7 @@ async def update_mask(host, slots, channels, masked, *, replacement=None, unmask
     """
     result = []
     with connect(host) as board:
-        for first, slot, address in mask_registers(slots):
+        for first, slot, address in mask_registers(slots, inputs):
             read = board.read_mzn_register if slot else board.read_register
             write = board.write_mzn_register if slot else board.write_register
             bits = sum(1 << (channel - first) for channel in channels if first <= channel < first + 32)
@@ -388,6 +423,143 @@ async def update_mask(host, slots, channels, masked, *, replacement=None, unmask
                 if value != target:
                     raise ConnectionError(f"CH {first}–{first + 31}: TDC マスクの読み戻し不一致")
             result.extend(first + bit for bit in range(32) if value & (1 << bit))
+    return result
+
+
+# Streaming TDC control registers, from amaneq-soft StrHRTDC/FwFuncs/RegisterMap.hh (HR-TDC: mezzanine
+# local address) and StrLRTDC/RegisterMap.hh (LR-TDC, also MikumariClock-Root/Hub: base address).
+# Add an entry here to offer another register. "bits" lists named flags (the value is their OR),
+# "choices" lists the allowed values, otherwise any value up to the mask. A write_only register cannot
+# be read back, so the value METIS last wrote is shown instead.
+TDC_REGISTERS = {
+    "bypass": {
+        "label": "バイパス（kEnBypass）", "hr": (0x2050, 1, 0x3), "lr": (0x10400000, 1, 0x7),
+        "bits": [{"bit": 0x1, "name": "tdc_delay", "label": "TDC delay をバイパス"},
+                 {"bit": 0x2, "name": "pairing", "label": "ペアリング（前後エッジの組）をバイパス"},
+                 {"bit": 0x4, "name": "laccp_offset_correction", "label": "LACCP オフセット補正をバイパス",
+                  "lr_only": True}],
+    },
+    "tot_filter": {
+        "label": "TOT フィルター（kTotFilterCtrl）", "hr": (0x2060, 1, 0x3), "lr": (0x10500000, 1, 0x3),
+        "bits": [{"bit": 0x1, "name": "enable", "label": "TOT フィルターを有効にする"},
+                 {"bit": 0x2, "name": "zero_through", "label": "TOT = 0 のヒットは通す"}],
+    },
+    "tot_min": {"label": "TOT 下限（kTotMinTh）", "hr": (0x2070, 3, 0x3FFFFF), "lr": (0x10600000, 2, 0xFFFF)},
+    "tot_max": {"label": "TOT 上限（kTotMaxTh）", "hr": (0x2080, 3, 0x3FFFFF), "lr": (0x10700000, 2, 0xFFFF)},
+    "trigger_emulation": {
+        "label": "トリガーエミュレーション（kTrgEmuCtrl）", "hr": (0x2090, 1, 0x3), "lr": (0x10800000, 1, 0x3),
+        "bits": [{"bit": 0x1, "name": "trigger_mode", "label": "トリガーモード"},
+                 {"bit": 0x2, "name": "veto_mode", "label": "veto モード"}],
+    },
+    "trigger_emulation_delay": {"label": "トリガーエミュレーションの遅延（kTrgEmuDelay）",
+                                "hr": (0x20A0, 1, 0xFF), "lr": (0x10900000, 1, 0xFF)},
+    "trigger_emulation_width": {"label": "トリガーエミュレーションの幅（kTrgEmuWidth）",
+                                "hr": (0x20B0, 2, 0xFFFF), "lr": (0x10A00000, 2, 0xFFFF)},
+    "hbf_throttling": {
+        "label": "heartbeat frame の間引き（kHbfThrottCtrl）", "hr": (0x20C0, 1, 0xF), "lr": (0x10B00000, 1, 0xF),
+        "choices": [{"value": 0x0, "label": "なし"}, {"value": 0x1, "label": "1/2（2 の倍数のフレームだけ）"},
+                    {"value": 0x2, "label": "1/4"}, {"value": 0x4, "label": "1/8"}, {"value": 0x8, "label": "1/16"}],
+    },
+    "self_recovery": {
+        "label": "自己復帰モード（kSelfRecoveryMode）", "hr": (0x20E0, 1, 0x1), "lr": (0x10D00000, 1, 0x1),
+        "bits": [{"bit": 0x1, "name": "enable", "label": "自己復帰モードを有効にする"}],
+    },
+    "user_register": {"label": "ユーザーレジスタ（kHbdUserReg、heartbeat delimiter に入る 16 bit）",
+                      "hr": (0x20D0, 2, 0xFFFF), "lr": (0x10C00000, 2, 0xFFFF), "write_only": True},
+}
+
+
+def tdc_register(name, slots):
+    """(address, bytes, allowed bits) of a TDC register for slots ("main" or HRTDC "up"/"low")."""
+    spec = TDC_REGISTERS.get(name)
+    if spec is None:
+        raise ValueError(f"未対応の TDC レジスタです: {name}")
+    return spec["lr" if list(slots) == ["main"] else "hr"]
+
+
+async def read_tdc_registers(host, slots):
+    """Every TDC_REGISTERS value: {name: {slot: int}}."""
+    result = {}
+    with connect(host) as board:
+        for name, spec in TDC_REGISTERS.items():
+            if spec.get("write_only"):
+                continue
+            address, width, _ = tdc_register(name, slots)
+            result[name] = {}
+            for slot in slots:
+                if slot == "main":
+                    result[name][slot] = await board.read_register(address, width)
+                else:
+                    result[name][slot] = await board.read_mzn_register(slot, address, width)
+    return result
+
+
+async def write_tdc_register(host, slots, name, value):
+    """Write value to the named TDC register of every slot and read it back: {slot: int}.
+
+    Same as amaneq-soft's write_register / write_mzn_register <ip> [up|low] <addr> <value> <bytes>.
+    A read-back mismatch raises ConnectionError; slots written before it keep the new value.
+    """
+    address, width, allowed = tdc_register(name, slots)
+    spec = TDC_REGISTERS[name]
+    if type(value) is not int or value < 0 or value & ~allowed:
+        raise ValueError(f"{name} に書ける値は 0〜0x{allowed:x} です")
+    if "choices" in spec and value not in [choice["value"] for choice in spec["choices"]]:
+        raise ValueError(f"{name} に書ける値は " + ", ".join(f"0x{c['value']:x}" for c in spec["choices"]) + " です")
+    result = {}
+    with connect(host) as board:
+        for slot in slots:
+            if slot == "main":
+                await board.write_register(address, value, width)
+            else:
+                await board.write_mzn_register(slot, address, value, width)
+            if spec.get("write_only"):
+                result[slot] = value  # cannot be read back
+                continue
+            if slot == "main":
+                result[slot] = await board.read_register(address, width)
+            else:
+                result[slot] = await board.read_mzn_register(slot, address, width)
+            if result[slot] != value:
+                raise ConnectionError(f"{name} ({slot}) の読み戻しが一致しません: 0x{result[slot]:x}")
+    return result
+
+
+# FPGA temperature and supply voltages through the XADC in the Self Diagnosis System, as hul-common-lib's
+# read_xadc (base) and amaneq-soft's read_mzn_xadc (HRTDC mezzanine: temperature only) read them.
+XADC_BASE = {"status": 0xC0000000, "mode": 0xC0100000, "addr": 0xC0200000, "dout": 0xC0400000,
+             "execute": 0xC0F00000}
+XADC_MZN = {"status": 0xC000, "mode": 0xC010, "addr": 0xC020, "dout": 0xC040, "execute": 0xC050}
+XADC_CHANNELS = {"temperature": 0x0, "vccint": 0x1, "vccaux": 0x2}
+
+
+def xadc_value(name, raw):
+    code = raw >> 4
+    return round(code * 503.975 / 0x1000 - 273.15, 2) if name == "temperature" else round(3.0 * code / 0x1000, 4)
+
+
+async def read_xadc(host, slots=()):
+    """{"base": {...}, "up"/"low": {...}} with temperature (°C), vccint/vccaux (V, base only) and alarms."""
+    result = {}
+    with connect(host) as board:
+        targets = [("base", XADC_BASE, list(XADC_CHANNELS))]
+        targets += [(slot, XADC_MZN, ["temperature"]) for slot in slots if slot in BRIDGE]
+        for target, regs, names in targets:
+            if target == "base":
+                read, write = board.read_register, board.write_register
+            else:
+                read = partial(board.read_mzn_register, target)
+                write = partial(board.write_mzn_register, target)
+            await write(regs["mode"], 0)  # DRP read mode
+            values = {}
+            for name in names:
+                await write(regs["addr"], XADC_CHANNELS[name])
+                await write(regs["execute"], 1)
+                values[name] = xadc_value(name, await read(regs["dout"], 2))
+            status = await read(regs["status"])
+            values["alarms"] = [label for bit, label in ((0x1, "over_temperature"), (0x2, "temperature_alarm"),
+                                                         (0x4, "vccint_alarm")) if status & bit]
+            result[target] = values
     return result
 
 

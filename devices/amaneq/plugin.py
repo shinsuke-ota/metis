@@ -1,11 +1,24 @@
 """AMANEQ slow control and free-running scaler monitoring."""
 import asyncio
 from ipaddress import IPv4Address
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4
 
+from datetime import datetime, timezone
+
 from devices.base import BaseDevice, DeviceStatus
+from monitor_history import join_source_key
 from . import driver
+
+# One lock per board address, shared by every AMANEQ instance in this node. RBCP sequences such as a
+# scaler latch-and-read must not interleave with other accesses to the same board, even when the board
+# is registered twice (e.g. once as the clock root, once for its scalers).
+BOARD_LOCKS = {}
+XADC_INTERVAL = 10  # seconds between FPGA temperature and voltage reads
+
+
+def board_lock(host):
+    return BOARD_LOCKS.setdefault(host, asyncio.Lock())
 
 
 class AmaneqDevice(BaseDevice):
@@ -21,7 +34,12 @@ class AmaneqDevice(BaseDevice):
         self.channels = []
         self.mask = None
         self.previous = {}
+        self.read_times = {}
         self.error = ""
+        self.hbf_state = None
+        self.tdc_registers = None
+        self.xadc = None
+        self.xadc_at = None
         self.job = None
         self.poll_task = None
         self.job_task = None
@@ -42,7 +60,21 @@ class AmaneqDevice(BaseDevice):
     def slots(self):
         if self.firmware == driver.HRTDC:
             return ["up", "low"] if self.mezzanine == "both" else [self.mezzanine]
-        return ["main"] if self.firmware in driver.FIRMWARE else []
+        return ["main"] if self.firmware in driver.TDC_FIRMWARE else []
+
+    def register_specs(self):
+        """TDC register definitions for this board's TDC type, for the screen."""
+        slots = self.slots()
+        kind = "lr" if slots == ["main"] else "hr"
+        return {name: {"label": spec["label"], "address": spec[kind][0], "bytes": spec[kind][1],
+                       "max": spec[kind][2], "write_only": spec.get("write_only", False),
+                       "choices": spec.get("choices"),
+                       "bits": [bit for bit in spec.get("bits", []) if kind == "lr" or not bit.get("lr_only")]
+                       if "bits" in spec else None}
+                for name, spec in driver.TDC_REGISTERS.items()} if slots else {}
+
+    def main_inputs(self):
+        return driver.MAIN_CHANNELS.get(self.firmware, 128)
 
     def tick(self):
         if (self.host and not self.busy() and (self.poll_task is None or self.poll_task.done())
@@ -61,38 +93,75 @@ class AmaneqDevice(BaseDevice):
             await asyncio.gather(self.poll_task, return_exceptions=True)
 
     async def poll(self):
-        async with self.lock:
+        async with self.lock, board_lock(self.host):
             if self.busy() or not self.host:
                 return
             self.last_poll = monotonic()
             try:
-                firmware, version = await driver.get_version(self.host)
-                if (firmware, version) != (self.firmware, self.version):
-                    self.previous.clear()
-                    self.mask = None
-                self.firmware, self.version = firmware, version
-                channels = []
-                samples = {}
-                frames = {}
-                for slot in self.slots():
-                    sample = await driver.read_scaler(self.host, slot)
-                    previous = self.previous.get(slot)
-                    rates = driver.channel_rates(previous, sample)
-                    frames[slot] = {"frame": sample[0], "delta": driver.frame_delta(previous, sample)}
-                    first = 32 if slot == "low" else 0
-                    channels.extend({"channel": i, "slot": slot, "count": count, "rate": rate}
-                                    for i, (count, rate) in enumerate(zip(sample[2], rates), first))
-                    samples[slot] = sample
-                self.previous, self.channels, self.scaler_frames = samples, channels, frames
-                self.error = ""
-            except ConnectionError as exc:
+                await self.read_now()
+            except ConnectionError:
+                pass
+
+    async def read_now(self):
+        """Latch and read every scaler slot now; call with self.lock and board_lock(self.host) held.
+
+        Returns {slot: (previous sample or None, sample, previous read time, read time)}.
+        """
+        try:
+            firmware, version = await driver.get_version(self.host)
+            if (firmware, version) != (self.firmware, self.version):
                 self.previous.clear()
-                self.channels = []
-                self.scaler_frames = {}
-                self.error = str(exc)
+                self.mask = None
+            self.firmware, self.version = firmware, version
+            channels = []
+            samples = {}
+            frames = {}
+            readings = {}
+            for slot in self.slots():
+                sample = await driver.read_scaler(self.host, slot, firmware)
+                read_at = time()
+                previous = self.previous.get(slot)
+                rates = driver.channel_rates(previous, sample)
+                frames[slot] = {"frame": sample[0], "delta": driver.frame_delta(previous, sample)}
+                first = 32 if slot == "low" else 0
+                channels.extend({"channel": i, "slot": slot, "count": count, "rate": rate}
+                                for i, (count, rate) in enumerate(zip(sample[2], rates), first))
+                samples[slot] = sample
+                readings[slot] = (previous, sample, self.read_times.get(slot), read_at)
+                self.read_times[slot] = read_at
+            self.previous, self.channels, self.scaler_frames = samples, channels, frames
+            self.hbf_state = await driver.read_hbf_state(self.host)
+            if self.xadc_at is None or monotonic() - self.xadc_at >= XADC_INTERVAL:
+                self.xadc_at = monotonic()
+                self.xadc = await driver.read_xadc(self.host, [slot for slot in self.slots() if slot != "main"])
+                self.xadc_time = datetime.now(timezone.utc).isoformat()
+            self.error = ""
+            return readings
+        except ConnectionError as exc:
+            self.previous.clear()
+            self.channels = []
+            self.scaler_frames = {}
+            self.hbf_state = None
+            self.xadc, self.xadc_at = None, None
+            self.error = str(exc)
+            raise
+
+    def legacy_scaler_payload(self, readings):
+        """The layout of metis_fastapi's /scaler/read/data, keyed "<host>-<index>"."""
+        payload = {}
+        for slot, (previous, sample, previous_at, read_at) in readings.items():
+            frame, _, counts = sample
+            entry = {"data": list(counts), "hbfn": frame, "ts": read_at,
+                     "diff": [0] * len(counts), "diffHbfn": 0, "diffTs": 0}
+            if previous is not None and previous_at is not None:
+                entry["diff"] = [(count - old) % driver.COUNTER_MODULUS for old, count in zip(previous[2], counts)]
+                entry["diffHbfn"] = (frame - previous[0]) % driver.FRAME_MODULUS
+                entry["diffTs"] = read_at - previous_at
+            payload[f"{self.host}-{1 if slot == 'low' else 0}"] = entry
+        return payload
 
     async def initialize(self):
-        async with self.lock:
+        async with self.lock, board_lock(self.host):
             self.job = {**self.job, "state": "running"}
             try:
                 firmware, _ = await driver.get_version(self.host)
@@ -122,7 +191,7 @@ class AmaneqDevice(BaseDevice):
 
         if self.busy():
             raise ValueError("HRTDC を初期化中です")
-        async with self.lock:
+        async with self.lock, board_lock(self.host):
             if self.busy():
                 raise ValueError("HRTDC を初期化中です")
             if name == "configure" and set(parameters) == {"host", "mezzanine"}:
@@ -132,7 +201,11 @@ class AmaneqDevice(BaseDevice):
                 self.last_poll = None
                 self.scaler_frames = {}
                 self.previous.clear()
+                self.read_times.clear()
                 self.channels, self.firmware, self.version, self.mask = [], None, None, None
+                self.hbf_state = None
+                self.tdc_registers = None
+                self.xadc, self.xadc_at = None, None
                 self.error, self.job = "", None
                 return self.settings()
 
@@ -143,10 +216,52 @@ class AmaneqDevice(BaseDevice):
                 self.scaler_interval = seconds
                 return self.settings()
 
+            if name == "read_scalers" and not parameters:
+                if not self.host:
+                    raise ValueError("先に接続先を設定してください")
+                readings = await self.read_now()
+                if not readings:
+                    raise ValueError("スケーラーを読める TDC ではありません")
+                self.last_poll = monotonic()
+                return {"header": {"status": 0, "message": f"success for {self.host}"},
+                        "payload": self.legacy_scaler_payload(readings)}
+
+            if name == "set_hbf_state" and set(parameters) == {"on"}:
+                if type(parameters["on"]) is not bool:
+                    raise ValueError("on は true/false です")
+                if not self.host:
+                    raise ValueError("先に接続先を設定してください")
+                try:
+                    self.hbf_state = await driver.set_hbf_state(self.host, parameters["on"])
+                except ConnectionError:
+                    self.hbf_state = None
+                    raise
+                return {"hbf_state": self.hbf_state, "host": self.host}
+
             if name == "read_sync" and not parameters:
-                if not self.slots():
-                    raise ValueError("応答している TDC を指定してください")
+                if self.firmware not in driver.FIRMWARE or self.error:
+                    raise ValueError("応答している AMANEQ を指定してください")
                 return {"report": await driver.show_mikumari(self.host)}
+
+            if (name == "read_tdc_registers" and not parameters) or (
+                    name == "write_tdc_register" and set(parameters) == {"name", "value"}):
+                slots = self.slots()
+                if not slots or self.error:
+                    raise ValueError("応答している TDC を指定してください")
+                try:
+                    firmware, _ = await driver.get_version(self.host)
+                    if firmware != self.firmware:
+                        raise ConnectionError("ファームウェアが変わりました")
+                    if name == "write_tdc_register":
+                        written = await driver.write_tdc_register(self.host, slots, parameters["name"],
+                                                                  parameters["value"])
+                        self.tdc_registers = {**(self.tdc_registers or {}), parameters["name"]: written}
+                    else:
+                        self.tdc_registers = await driver.read_tdc_registers(self.host, slots)
+                except ConnectionError:
+                    self.tdc_registers = None
+                    raise
+                return {"tdc_registers": self.tdc_registers}
 
             if (name == "read_mask" and not parameters) or (
                 name == "set_mask" and set(parameters) == {"channels", "masked"}
@@ -157,7 +272,7 @@ class AmaneqDevice(BaseDevice):
                 if not slots or self.error:
                     raise ValueError("応答している TDC を指定してください")
                 channels, masked = parameters.get("channels", []), parameters.get("masked", False)
-                available = {channel for first, _, _ in driver.mask_registers(slots)
+                available = {channel for first, _, _ in driver.mask_registers(slots, self.main_inputs())
                              for channel in range(first, first + 32)}
                 unmask = parameters.get("unmask", [])
                 if name == "apply_mask":
@@ -180,7 +295,7 @@ class AmaneqDevice(BaseDevice):
                     firmware, _ = await driver.get_version(self.host)
                     if firmware != self.firmware:
                         raise ConnectionError("ファームウェアが変わりました")
-                    self.mask = await driver.update_mask(self.host, slots, channels, masked, replacement=replacement,
+                    self.mask = await driver.update_mask(self.host, slots, channels, masked, replacement=replacement, inputs=self.main_inputs(),
                                                          unmask_channels=unmask)
                 except ConnectionError:
                     self.mask = None
@@ -193,14 +308,27 @@ class AmaneqDevice(BaseDevice):
         return {"amaneq": {**self.settings(), "firmware": driver.FIRMWARE.get(self.firmware),
                            "firmware_id": self.firmware, "version": self.version,
                            "online": self.firmware is not None and not self.error, "error": self.error,
-                           "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job}}
+                           "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job,
+                           "hbf_state": self.hbf_state, "tdc_registers": self.tdc_registers, "xadc": self.xadc,
+                           "tdc_register_specs": self.register_specs()}}
+
+    def monitor_samples(self):
+        """FPGA temperature and voltages for the monitor history."""
+        samples = []
+        for target, values in (self.xadc or {}).items():
+            for metric, unit in (("temperature", "degC"), ("vccint", "V"), ("vccaux", "V")):
+                if metric in values:
+                    samples.append({"namespace": "amaneq", "source_key": join_source_key("fpga", target),
+                                    "metric": metric, "unit": unit, "value": values[metric],
+                                    "acquired_at": self.xadc_time, "time_source": "node"})
+        return samples
 
     def status(self):
         if self.firmware is None or self.error:
             return DeviceStatus.UNKNOWN
         if self.busy() or self.job and self.job["state"] == "failed":
             return DeviceStatus.WARNING
-        return DeviceStatus.HEALTHY if self.slots() else DeviceStatus.UNDEFINED
+        return DeviceStatus.HEALTHY if self.firmware in driver.FIRMWARE else DeviceStatus.UNDEFINED
 
 
 def create_device():

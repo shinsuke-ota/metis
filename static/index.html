@@ -118,6 +118,7 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 .hv-legend::before{content:'';width:.6rem;height:.6rem;border-radius:50%;background:var(--state)}
 .device-navigation{display:flex;align-items:flex-start;gap:.55rem}
 .device-navigation .device-tabs{flex:1;min-width:0}
+.host-links{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
 .operation-reference-trigger{flex:none;padding:.35rem .7rem;background:#d7e4ec;color:#172d3a}
 .operation-reference{position:fixed;inset:.75rem .75rem .75rem auto;margin:0;width:min(39rem,calc(100vw - 1.5rem));max-width:none;max-height:none;box-sizing:border-box;border:1px solid #b6cbd7;border-radius:.75rem;padding:0;background:#fff;color:#172d3a;box-shadow:0 8px 32px #173a5738}
 .operation-reference[open]{display:flex;flex-direction:column}
@@ -143,5 +144,5 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
   .operation-body{padding:.55rem}
 }
 </style><script type="importmap">{"imports":{"vue":"/static/vue.esm-browser.prod.js"}}</script>
-</head><body><main><h1>Metis (__METIS_VERSION__)</h1><p><a href="/setup">ノード設定</a></p><div id="app"></div></main>
+</head><body><main><h1>Metis (__METIS_VERSION__)</h1><p class="host-links"><a href="/setup">ノード設定</a> <a href="/api/operation-log" target="_blank">操作ログ</a> <label>操作者 <input id="operator-name" size="12" maxlength="100" autocomplete="name" placeholder="名前"></label></p><script>{const i=document.getElementById("operator-name");i.value=localStorage.getItem("metis-operator")||"";i.addEventListener("change",()=>localStorage.setItem("metis-operator",i.value.trim()));}</script><div id="app"></div></main>
 <script type="module" src="/static/host.js"></script></body></html>
