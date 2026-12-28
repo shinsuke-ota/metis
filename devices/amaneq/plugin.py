@@ -102,17 +102,22 @@ class AmaneqDevice(BaseDevice):
             except ConnectionError:
                 pass
 
+    async def identify(self):
+        """Read which firmware answers at this address; call with the locks held."""
+        firmware, version = await driver.get_version(self.host)
+        if (firmware, version) != (self.firmware, self.version):
+            self.previous.clear()
+            self.mask = None
+        self.firmware, self.version = firmware, version
+        return firmware
+
     async def read_now(self):
         """Latch and read every scaler slot now; call with self.lock and board_lock(self.host) held.
 
         Returns {slot: (previous sample or None, sample, previous read time, read time)}.
         """
         try:
-            firmware, version = await driver.get_version(self.host)
-            if (firmware, version) != (self.firmware, self.version):
-                self.previous.clear()
-                self.mask = None
-            self.firmware, self.version = firmware, version
+            firmware = await self.identify()
             channels = []
             samples = {}
             frames = {}
@@ -179,7 +184,87 @@ class AmaneqDevice(BaseDevice):
                 self.scaler_frames = {}
                 self.mask = None
 
+    async def ready_for_config(self):
+        """Know the board's TDC type before its registers are read or written."""
+        async with self.lock, board_lock(self.host):
+            try:
+                await self.identify()
+                self.error = ""
+            except ConnectionError as exc:
+                self.error = str(exc)
+                raise
+
+    async def read_config(self):
+        """Current values of the bulk configuration items, read from the board now."""
+        result = {"device": self.settings(), "channels": {}, "job": self.job, "error": ""}
+        if not self.host:
+            return {**result, "error": "接続先が設定されていません"}
+        if self.busy():
+            return {**result, "error": "HRTDC を初期化中です"}
+        try:
+            await self.ready_for_config()
+            registers = (await self.operate("read_tdc_registers", {}))["tdc_registers"]
+            mask = (await self.operate("read_mask", {}))["masked_channels"]
+        except (ConnectionError, ValueError) as exc:
+            return {**result, "error": str(exc)}
+        for name, slots in registers.items():
+            values = set(slots.values())
+            # Upper and Lower normally hold the same value; show both when they do not.
+            result["device"][name] = values.pop() if len(values) == 1 else slots
+        result["device"]["mask"] = sorted(mask)
+        return result
+
+    def mask_channels(self):
+        return [channel for first, _, _ in driver.mask_registers(self.slots(), self.main_inputs())
+                for channel in range(first, first + 32)] if self.slots() else []
+
+    def config_problems(self, items):
+        """What this board's TDC type cannot take: HR-TDC and LR-TDC differ in ranges and channels."""
+        slots, problems = self.slots(), []
+        if not slots:
+            return problems
+        for name in driver.TDC_REGISTERS:
+            if name in items:
+                try:
+                    driver.check_tdc_register(name, slots, items[name])
+                except ValueError as exc:
+                    problems.append(str(exc))
+        mask, available = items.get("mask", []), self.mask_channels()
+        if not isinstance(mask, list) or any(type(ch) is not int or ch not in available for ch in mask):
+            problems.append(f"mask に書けるチャンネルは {available[0]}〜{available[-1]} です")
+        return problems
+
+    async def write_config(self, parameters):
+        items, _ = self.config_changes(parameters)
+        if parameters.get("validate"):
+            return {"errors": self.config_problems(items)}
+        connection = {"host": self.host, "mezzanine": self.mezzanine}
+        wanted = {**connection, **{name: items[name] for name in connection if name in items}}
+        if wanted != connection:
+            await self.operate("configure", wanted)
+        registers = [name for name in driver.TDC_REGISTERS if name in items]
+        if registers or "mask" in items:
+            if self.busy():
+                raise ValueError("HRTDC を初期化中です")
+            await self.ready_for_config()
+            problems = self.config_problems(items)
+            if problems:
+                raise ValueError("、".join(problems))
+        for name in registers:
+            await self.operate("write_tdc_register", {"name": name, "value": items[name]})
+        if "mask" in items:
+            mask = items["mask"]
+            await self.operate("apply_mask", {"mask": mask,
+                                              "unmask": [ch for ch in self.mask_channels() if ch not in mask]})
+        if "scaler_interval" in items:
+            await self.operate("set_scaler_interval", {"seconds": items["scaler_interval"]})
+        return {"written": list(items)}
+
     async def operate(self, name, parameters):
+        if name == "read_config" and not parameters:
+            return await self.read_config()
+        if name == "write_config":
+            return await self.write_config(parameters)
         if name == "initialize" and not parameters:
             if self.busy():
                 return self.job

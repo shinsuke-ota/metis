@@ -117,3 +117,19 @@ def test_plugin_operations_and_monitor(board, monkeypatch):
     assert result["tdc_registers"]["bypass"] == {"up": 2}
     result = asyncio.run(device.operate("read_tdc_registers", {}))
     assert result["tdc_registers"]["bypass"] == {"up": 2}
+
+
+def test_write_config_checks_every_value_before_the_first_write(board, monkeypatch):
+    async def get_version(host):
+        return 0x60C4, "v1"  # Str-LRTDC: tot_max is 16 bit
+
+    monkeypatch.setattr(driver, "get_version", get_version)
+    device = amaneq_plugin.create_device()
+    device.host = "192.0.2.1"
+    changes = {"device": {"bypass": 2, "tot_max": 70000}}
+    with pytest.raises(ValueError, match="tot_max"):
+        asyncio.run(device.write_config(changes))
+    assert board.writes == []
+    assert len(asyncio.run(device.write_config({**changes, "validate": True}))["errors"]) == 1
+    asyncio.run(device.write_config({"device": {"bypass": 2, "tot_max": 60000}}))
+    assert ("base", 0x10400000, 2, 1) in board.writes

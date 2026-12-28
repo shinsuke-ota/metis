@@ -5,6 +5,28 @@
   "entry": "iseg.js",
   "operations": {
     "configure": {"description": "iCS2 の接続先・認証・CAN ラインを設定", "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "username": {"type": "string"}, "password": {"type": "string", "writeOnly": true}, "lines": {"type": "array", "items": {"type": "string", "enum": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}, "minItems": 1}}, "required": ["url"]}},
+    "read_config": {"description": "一括設定の項目の現在値を機器から読む", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "write_config": {"description": "一括設定の項目を書く。使える項目はこのスキーマで宣言する（readOnly は照合だけ、writeOnly は読み戻せない、x-connection は接続先を決める項目）", "parameters": {"type": "object", "additionalProperties": false, "properties": {
+      "validate": {"description": "true なら書かずに、この機器に書けない値の一覧 errors を返す", "type": "boolean"},
+      "device": {"type": "object", "additionalProperties": false, "properties": {
+        "url": {"description": "iCS2 の WebSocket URL", "type": "string", "pattern": "^wss?://", "x-connection": true},
+        "username": {"description": "ユーザー名", "type": "string", "x-connection": true},
+        "password": {"description": "パスワード", "type": "string", "writeOnly": true, "x-connection": true},
+        "lines": {"description": "CAN ライン", "type": "array", "items": {"type": "string", "pattern": "^([0-9]|1[0-5])$"}, "minItems": 1, "uniqueItems": true, "x-connection": true}
+      }},
+      "channels": {"type": "object", "propertyNames": {"pattern": "^[0-9]+/[0-9]+$"}, "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {
+        "label": {"description": "表示名", "type": "string", "maxLength": 100},
+        "group": {"description": "グループ", "type": "string", "maxLength": 100},
+        "voltage_min": {"description": "許容電圧の下限（V）。上限と組で指定", "type": ["number", "null"]},
+        "voltage_max": {"description": "許容電圧の上限（V）", "type": ["number", "null"]},
+        "current_min": {"description": "許容電流の下限（A）。上限と組で指定", "type": ["number", "null"]},
+        "current_max": {"description": "許容電流の上限（A）", "type": ["number", "null"]},
+        "trip_action": {"description": "遅延トリップ動作", "type": "integer", "minimum": 0, "maximum": 4},
+        "voltage": {"description": "設定電圧（V）", "type": "number", "readOnly": true},
+        "current": {"description": "設定電流（A）", "type": "number", "readOnly": true},
+        "output": {"description": "出力の ON/OFF", "type": "boolean", "readOnly": true}
+      }}}
+    }}},
     "configure_channel": {"description": "チャンネルの表示名・グループ・許容範囲を設定", "parameters": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}, "label": {"type": "string", "maxLength": 100}, "group": {"type": "string", "maxLength": 100}, "voltage_min": {"type": ["number", "null"]}, "voltage_max": {"type": ["number", "null"]}, "current_min": {"type": ["number", "null"]}, "current_max": {"type": ["number", "null"]}}, "required": ["serial", "channel"]}},
     "configure_channels": {"description": "複数チャンネルの設定を一括変更", "parameters": {"type": "object", "properties": {"targets": {"type": "array", "items": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}}, "required": ["serial", "channel"]}, "minItems": 1}, "changes": {"type": "object", "properties": {"label": {"type": "string", "maxLength": 100}, "group": {"type": "string", "maxLength": 100}, "voltage_min": {"type": ["number", "null"]}, "voltage_max": {"type": ["number", "null"]}, "current_min": {"type": ["number", "null"]}, "current_max": {"type": ["number", "null"]}}, "required": [], "minProperties": 1, "additionalProperties": false}}, "required": ["targets", "changes"]}},
     "set_voltage": {"description": "設定電圧を変更（V）", "parameters": {"type": "object", "properties": {"serial": {"type": "string", "pattern": "^[0-9]+$"}, "channel": {"type": "string", "pattern": "^[0-9]+$"}, "value": {"type": "number"}}, "required": ["serial", "channel", "value"]}},

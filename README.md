@@ -113,6 +113,51 @@ curl -X POST http://127.0.0.1:8000/api/devices/C1/operations \
 
 `devices/nestdaq` は NestDAQ の Redis に直接つなぎ、FairMQ プロセスの状態・メトリクス・ラン番号・トポロジーを監視し、ラン開始・停止、ラン番号の設定、トポロジー（エンドポイントとリンク）の編集を行います。`devices/process` は各ホストで `start_device.sh` などのプログラムを起動・停止します。詳しくは各ディレクトリの README を参照してください。依存パッケージ `redis` を `requirements.txt` に追加しています。
 
+## 一括設定
+
+`metis_config.py` は、多数の機器を1つの YAML ファイルでまとめて設定します。書き方はどの機種でも同じです（`examples/devices.yaml`）。
+
+```yaml
+- target: TDC                    # ノード（: なし）。register だけが使う
+  url: http://127.0.0.1:8001
+  set: {parent_ws: "ws://127.0.0.1:8000/ws/children"}
+
+- target: TDC:tdc[001-100]       # 機器。[001-100] で100台、{n} はその番号
+  plugin: amaneq
+  set:
+    host: 192.0.2.{n}
+    bypass: 2
+
+- target: TDC:tdc002             # 違う機器だけ、後から上書き
+  set:
+    mask: [3, 17]
+
+- target: HV:hv1
+  plugin: iseg
+  set: {url: "ws://192.0.2.210:8080", username: admin, password: "${ISEG_PASSWORD}"}
+  channels:
+    1234567/0-15: {voltage_min: 0, voltage_max: 1500}   # シリアル番号/チャンネル
+```
+
+```bash
+python metis_config.py items amaneq            # 書ける項目と意味を表示する（機種を省くと全機種）
+python metis_config.py register devices.yaml   # 担当ノードに機器を登録する
+python metis_config.py check devices.yaml      # 機器の値を読み、違うところを表示する（書かない）
+python metis_config.py apply devices.yaml      # 違いを表示し、確認のうえ、違うところだけを書く
+```
+
+- 照合と適用はルートノード（`--url`、既定は `http://127.0.0.1:8000`）の API だけを使うので、直接つなげない子ノードの機器にも届きます。登録はノードの設定を変えるので、`url` に書いた各ノードへ直接つなぎます。今ある登録は消しません。
+- 同じ項目を2回書くと、後の記述が優先です。書いていない項目は照合も変更もしません。AMANEQ の `mask` は、マスクするチャンネルをすべて書きます。
+- `${NAME}` は環境変数に置き換わります。パスワードはファイルに書かず、こちらを使ってください。
+- 項目名や値の誤りは、機器に書く前にまとめて表示して止まります。ファームウェアで決まる範囲は、接続先が未設定の機器ではまだわからないので、その機器に書く直前に確かめます。1台で通信に失敗しても、ほかの機器は続けます。自動の再試行はしません。
+- `apply --initialize` は、先に機器を初期化（AMANEQ はボードのリセット）します。指定しなければ初期化しません。測定中は使わないでください。
+- HV と低圧電源の設定電圧・電流、出力の ON/OFF は照合だけで、一括では書きません。RPH-034 の値はレジスタの生の値です。
+- 書き込み専用の項目（AMANEQ の `user_register`、iseg の `password`）は照合できないので、適用のたびに送ります。
+- 1つのノードで受け持てる台数には限りがあります。模擬の Str-HRTDC（メザニン1枚、更新周期1秒）では、1台あたりノードの CPU を約 4% 使いました。20台前後を超えるときは、`scaler_interval` を長くするか、ノードを分けてください。
+- `--only 'TDC:*'` で対象を絞り、`--yes` で確認を省きます。ファイル名を `-` にすると標準入力から読みます。同じ形の JSON を出力するスクリプトは `python make_devices.py | python metis_config.py apply - --yes` のように使えます。
+
+使える項目は `metis_config.py items` で見られます。元になる宣言は、各プラグインの `manifest.json` の `write_config` です。新しい機種の対応方法は `devices/_template/README.md` を参照してください。
+
 ## サマリーページ
 
 各ノードの `/summary` で、そのノードから見える機器の状態を１枚で表示します（閲覧専用）。上段に状態ごとの台数と「確認が必要なもの」、下にプラグインごとのカードを出します。１秒ごとに `GET /api/summary` を読みます。機器名から `/?device=<デバイス ID>` で機器の画面を開きます。

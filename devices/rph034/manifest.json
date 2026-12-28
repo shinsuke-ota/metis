@@ -5,6 +5,19 @@
   "entry": "rph034.js",
   "operations": {
     "configure": {"description": "RBCP 接続先を設定", "parameters": {"type": "object", "properties": {"host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}}, "required": ["host", "port"]}},
+    "read_config": {"description": "一括設定の項目の現在値を機器から読む", "parameters": {"type": "object", "properties": {}, "required": []}},
+    "write_config": {"description": "一括設定の項目を書く。使える項目はこのスキーマで宣言する（readOnly は照合だけ、writeOnly は読み戻せない、x-connection は接続先を決める項目）", "parameters": {"type": "object", "additionalProperties": false, "properties": {
+      "validate": {"description": "true なら書かずに、この機器に書けない値の一覧 errors を返す", "type": "boolean"},
+      "device": {"type": "object", "additionalProperties": false, "properties": {
+        "host": {"description": "IPv4 アドレス", "type": "string", "format": "ipv4", "x-connection": true},
+        "port": {"description": "RBCP の UDP ポート", "type": "integer", "minimum": 1, "maximum": 65535, "x-connection": true}
+      }},
+      "channels": {"type": "object", "propertyNames": {"pattern": "^[1-4]$"}, "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {
+        "label": {"description": "表示名", "type": "string", "maxLength": 100},
+        "set_voltage": {"description": "設定電圧（レジスタの値）", "type": "integer", "readOnly": true},
+        "current_limit": {"description": "電流制限（レジスタの値）", "type": "integer", "readOnly": true}
+      }}}
+    }}},
     "set_label": {"description": "チャンネル表示名を設定", "parameters": {"type": "object", "properties": {"channel": {"type": "integer", "minimum": 1, "maximum": 4}, "label": {"type": "string", "maxLength": 100}}, "required": ["channel", "label"]}},
     "off": {"description": "指定チャンネルの設定電圧をゼロにする", "parameters": {"type": "object", "properties": {"channel": {"type": "integer", "minimum": 1, "maximum": 4}}, "required": ["channel"]}}
   }
