@@ -133,6 +133,19 @@ def test_charge_follows_the_run(clock):
     assert charge["previous"]["value"] == pytest.approx(600) and charge["previous"]["missing_seconds"] == 122
 
 
+def test_charge_is_not_given_to_a_run_that_may_have_ended(clock):
+    device = beam_device()
+    device.use([{**entry, "reset_expr": "run_number('n:daq')"} if entry["integral"] else entry
+                for entry in device.definitions])
+    beam = board(lines(4, 1000.0))
+    look(device, clock, {"n:a": beam, "n:daq": daq(7)})
+    look(device, clock, {"n:a": beam, "n:daq": daq(7)})
+    charge = look(device, clock, {"n:a": beam, "n:daq": {**daq(7), "connected": False}}, 3)["beam_charge"]
+    assert charge["value"] == pytest.approx(200) and charge["missing_seconds"] == 3 and charge["error"]
+    charge = look(device, clock, {"n:a": beam, "n:daq": daq(8)})["beam_charge"]
+    assert charge["value"] == pytest.approx(200) and charge["previous"]["value"] == pytest.approx(200)
+
+
 def test_frequent_looks_do_not_count_twice(clock):
     device = beam_device()
     catalog = {"n:a": board(lines(0, 1000.0))}

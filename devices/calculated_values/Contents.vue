@@ -4,6 +4,7 @@ import panelStyles from './calculated_values.css?inline';
 
 const props = defineProps({ client: { type: Object, required: true } });
 const items = ref(null);
+const ownId = ref('');
 const form = ref(null);
 const beam = ref(null);
 const devices = ref([]);
@@ -74,11 +75,19 @@ function reset(item) {
 function insert(key) {
   if (!key) return;
   const [name, ...args] = key.split(':');
+  if (picking.value === ownId.value) {  // values from here refer to each other by name
+    form.value.expr = `${form.value.expr} ${args[0]}`.trim();
+    return;
+  }
   const list = [picking.value, ...args].map(arg => /^(0|[1-9]\d*)$/.test(arg) ? arg : `'${arg.replace(/[\\']/g, '\\$&')}'`);
   form.value.expr = `${form.value.expr} ${name}(${list.join(', ')})`.trim();
 }
 const time = iso => new Date(iso).toLocaleString('ja-JP');
-onMounted(() => { stop = props.client.subscribe('values', value => { if (Array.isArray(value.items)) items.value = value.items; }); });
+onMounted(() => { stop = props.client.subscribe('values', value => {
+  if (!Array.isArray(value.items)) return;
+  items.value = value.items;
+  ownId.value = value.device_id;
+}); });
 onUnmounted(() => stop?.());
 </script>
 
@@ -138,7 +147,7 @@ onUnmounted(() => stop?.());
             <select v-model="picking"><option value="">機器を選ぶ</option><option v-for="d in devices" :key="d.device_id">{{ d.device_id }}</option></select></label>
           <label v-if="picked">値
             <select value="" @change="insert($event.target.value); $event.target.value = ''"><option value="">値を選ぶ</option>
-              <option v-for="r in picked.readings" :key="r.key" :value="r.key">{{ r.label }}{{ r.unit ? `（${r.unit}）` : '' }}</option></select></label>
+              <option v-for="r in picked.readings.filter(r => picking !== ownId || r.key !== `value:${form.id}`)" :key="r.key" :value="r.key">{{ r.label }}{{ r.unit ? `（${r.unit}）` : '' }}</option></select></label>
         </div>
         <p><button type="button" :disabled="busy || !form.expr" @click="tryFormula">今の値で計算してみる</button>
           <output v-if="tried"> {{ tried.value ?? `計算できません：${tried.error}` }}</output></p>

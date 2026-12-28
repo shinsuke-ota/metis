@@ -55,6 +55,7 @@ class CalculatedValuesDevice(BaseDevice):
         self.sums = {}  # ID of an integral -> {"total", "since", "missing", "marker", "previous"}
         self.items = []
         self.catalog = {}
+        self.own_id = ""
         self.last = None  # monotonic time of the last look
         self.saved = monotonic()
         self.save_settings = None
@@ -194,6 +195,7 @@ class CalculatedValuesDevice(BaseDevice):
             return
         elapsed = 0.0 if self.last is None else now - self.last
         self.last = now
+        self.own_id = own_id
         # Values from here refer to each other by name, so leave out what this plugin itself published.
         self.catalog = {key: info for key, info in catalog.items() if key != own_id}
         self.calculate(elapsed)
@@ -235,8 +237,9 @@ class CalculatedValuesDevice(BaseDevice):
 
     def add_up(self, name, run, elapsed):
         """Add the time since the last look. The sum so far stays valid while its input is missing."""
+        unsure = ""
         if (name, "reset_expr") in self.formulas:
-            marker, _ = run(name, "reset_expr")
+            marker, unsure = run(name, "reset_expr")
             if marker is not None:
                 if self.sums[name]["marker"] not in (None, marker):
                     self.restart(name)
@@ -246,6 +249,8 @@ class CalculatedValuesDevice(BaseDevice):
         rate = None
         if active:
             rate, error = run(name, "expr")
+            if unsure:  # what flows now may belong after a reset that cannot be seen yet
+                rate, error = None, unsure
         # Not knowing whether to count is a gap too, unless counting had already stopped.
         state["counting"] = bool(active) or active is None and state["counting"]
         if state["counting"]:
@@ -258,7 +263,7 @@ class CalculatedValuesDevice(BaseDevice):
     # ----- monitor -----
 
     def monitors(self):
-        return {"values": {"items": self.items}}
+        return {"values": {"device_id": self.own_id, "items": self.items}}
 
     def monitor_samples(self):
         return [{"namespace": "calculated", "source_key": item["id"], "metric": "value", "unit": item["unit"],
