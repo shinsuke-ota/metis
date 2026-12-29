@@ -1,11 +1,11 @@
 {
   "plugin_id": "experiment_map",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "title": "実験チャンネル対応",
   "entry": "experiment_map.js",
   "operations": {
     "list": {"description": "実験チャンネル対応と、監視履歴にある機器を一覧表示", "parameters": {"type": "object", "properties": {}, "required": []}},
     "items": {"description": "機器の項目と、項目のまとまりを一覧表示", "parameters": {"type": "object", "properties": {"device_id": {"type": "string"}}, "required": ["device_id"]}},
-    "assign": {"description": "指定時刻から有効な実験チャンネル対応を登録（item は項目、または項目のまとまり）", "parameters": {"type": "object", "properties": {"experiment_id": {"type": "string"}, "logical_channel": {"type": "string"}, "device_id": {"type": "string"}, "item": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["experiment_id", "logical_channel", "device_id", "item", "valid_from"]}}
+    "assign": {"description": "実験チャンネル対応を登録（item は項目、または項目のまとまり）。valid_from を省くと、初めての呼び名は記録の最初から、付け替えは今から", "parameters": {"type": "object", "properties": {"experiment_id": {"type": "string"}, "logical_channel": {"type": "string"}, "device_id": {"type": "string"}, "item": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["experiment_id", "logical_channel", "device_id", "item"]}}
   }
 }

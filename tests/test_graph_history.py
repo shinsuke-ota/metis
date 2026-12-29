@@ -127,6 +127,37 @@ def test_a_channel_is_followed_to_its_new_module(tmp_path):
     assert stored_key("iseg/modules/0:1/channels/3/Status.voltageMeasure/value", "voltage") == "voltage:0/1/3"
 
 
+def test_a_channel_reaches_back_to_the_first_record(tmp_path):
+    history, trends = ValueHistory(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
+    history.observe_catalog({"n:a": board({0: 10, 1: 20})}, now=10_000)
+    history.flush(now=11_000)
+
+    def periods(name):
+        return [(start, end, item[-1]) for start, end, _, item in history.channels["E", name]]
+
+    def first():
+        return points(trends, history, "channel/E/new/rate/rate", 1000, 11_000, history.channels)[0][0]
+    history.assign("E", "new", "n:a", "amaneq/channels/0")
+    assert periods("new") == [(10_000, None, "0")]
+    # One that was registered from "now" on, as the screen did before, is corrected by registering it again.
+    history.assign("E", "old", "n:a", "amaneq/channels/0", moment(10_900))
+    history.assign("E", "old", "n:a", "amaneq/channels/0")
+    assert periods("old") == [(10_000, None, "0")] and first() < 10_010
+    with pytest.raises(ValueError):
+        history.assign("E", "old", "n:a", "amaneq/channels/0")
+    # Another item takes over now, or when it really did.
+    history.assign("E", "old", "n:a", "amaneq/channels/1")
+    (_, end, _), (start, _, item) = periods("old")
+    assert end == start > 11_000 and item == "1"
+    history.assign("E", "old", "n:a", "amaneq/channels/1", moment(10_500))
+    assert periods("old") == [(10_000, 10_500, "0"), (10_500, None, "1")]
+    with pytest.raises(ValueError):
+        history.assign("E", "old", "n:a", "amaneq/channels/1", moment(9_000))
+    with pytest.raises(ValueError):
+        history.assign("E", "old", "n:a", "amaneq/channels/1")
+    assert periods("old") == [(10_000, 10_500, "0"), (10_500, None, "1")]
+
+
 def test_input_and_output_of_a_service_stay_apart_in_a_channel(tmp_path):
     history = ValueHistory(tmp_path / "h.sqlite3")
     catalog = {"n:daq": daq(1)}

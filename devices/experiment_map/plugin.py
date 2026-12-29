@@ -28,17 +28,19 @@ class ExperimentMapDevice(BaseDevice):
                 raise ValueError("未対応の操作です")
             fields = []
             for key in ("device_id",) if name == "items" else (
-                    "experiment_id", "logical_channel", "device_id", "item", "valid_from"):
+                    "experiment_id", "logical_channel", "device_id", "item"):
                 value = parameters.get(key)
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{key} を入力してください")
                 fields.append(value.strip())
             if name == "items":
                 return await asyncio.to_thread(history.items, *fields)
-            fields[-1] = datetime.fromisoformat(fields[-1])
-            if fields[-1].tzinfo is None:
-                raise ValueError("開始日時にはタイムゾーンが必要です")
-            await asyncio.to_thread(history.assign, *fields)
+            start = parameters.get("valid_from") or None
+            if start is not None:
+                start = datetime.fromisoformat(start)
+                if start.tzinfo is None:
+                    raise ValueError("開始日時にはタイムゾーンが必要です")
+            await asyncio.to_thread(history.assign, *fields, start)
             return await asyncio.to_thread(history.assignments)
         except sqlite3.Error as error:
             raise ConnectionError("監視履歴の SQLite を読み書きできません") from error

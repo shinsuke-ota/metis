@@ -38,7 +38,7 @@ async function choose() {
 async function save() {
   const saved = await request('assign', {
     experiment_id: experiment.value, logical_channel: logical.value, device_id: device.value, item: item.value,
-    valid_from: (starts.value ? new Date(starts.value) : new Date()).toISOString(),
+    ...(starts.value && { valid_from: new Date(starts.value).toISOString() }),
   });
   if (!saved) return;
   data.value = saved;
@@ -71,10 +71,11 @@ onMounted(load);
         <option v-for="name in choices.groups" :key="name" :value="name">まとめて</option>
         <option v-for="name in choices.items" :key="name" :value="name"></option>
       </datalist>
-      <label>開始日時（現地時刻、空欄は現在） <input v-model="starts" type="datetime-local"></label>
+      <label>開始日時（現地時刻、空欄可） <input v-model="starts" type="datetime-local"></label>
       <button :disabled="busy || !device || !item">登録</button>
     </form>
     <p>「まとめて」の項目を選ぶと、その下の値をすべて指します（例：<code>amaneq/channels/35</code> はレートとカウント）。</p>
+    <p>開始を空欄にすると、初めての呼び名は記録の最初から、別の項目への付け替えは今からになります。同じ項目をもう一度登録すると、開始を早められます。</p>
     <p v-if="message" role="status">{{ message }}</p>
     <div style="overflow-x:auto">
       <table v-if="data.assignments.length">
