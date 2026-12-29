@@ -143,6 +143,8 @@ class ValueHistory:
         self.written = {}  # (device, part, group) -> time of the last row
         self.periods = {}  # (device, group, from) -> (until, interval), not yet written
         self.session = None
+        self.saved_session = None  # its start as it is in the file
+        self.floor = 0  # the earliest it may start, in ms
         self.until = None  # how far the file goes, in ms
         self.lock = Lock()
         with closing(sqlite3.connect(path)) as db, db:
@@ -188,7 +190,8 @@ class ValueHistory:
             waiting, self.waiting = self.waiting, []
             for key, values, seen, read_at in waiting:
                 if self.session is None:
-                    self.session = self.first_time(seen, read_at)
+                    self.session = seen
+                    self.floor = max(seen - UNKNOWN_GAP, 0 if self.until is None else min(self.until + 1, seen))
                 try:
                     current = {} if values is None or values is SAME else flatten(redact(values))
                 except Exception:  # one odd plugin must not stop the others from being recorded
@@ -219,13 +222,8 @@ class ValueHistory:
                 if len(self.rows) > MAX_WAITING:
                     # Start over with all values once writing works again; the gap shows in value_session.
                     LOG.error("Dropping %d unsaved monitor values", len(self.rows))
-                    self.rows, self.last, self.queued, self.session = {}, {}, {}, None
+                    self.rows, self.last, self.queued, self.session, self.saved_session = {}, {}, {}, None, None
                     self.times, self.groups, self.readings, self.written, self.periods = {}, {}, {}, {}, {}
-
-    def first_time(self, seen, read_at):
-        """Start the session early enough for values that were read just before they arrived."""
-        times = [at for at in (read_at or {}).values() if seen - UNKNOWN_GAP <= at]
-        return max(min([seen, *times]), 0 if self.until is None else min(self.until + 1, seen))
 
     def read(self, device_id, read_at):
         """Extend the periods in which the groups of items were read; return the groups with a new one."""
@@ -237,8 +235,12 @@ class ValueHistory:
             if reading is None or reading.closed or abs(step) > longest_wait(reading.usual):
                 if reading and not reading.closed and step < 0:  # the clock was set back
                     for part in ("monitors", "state"):
-                        self.written.pop((device_id, part, group), None)
-                self.readings[device_id, group] = reading = Reading(at, step if step > 0 else None)
+                        self.written[device_id, part, group] = at - 1
+                usual = reading.usual if reading else None
+                if step > 0 and not reading.closed and reading.until == reading.start:
+                    # Twice in a row: this is the interval, not an outage.
+                    usual = step
+                self.readings[device_id, group] = reading = Reading(at, usual)
                 started.add(group)
             elif step > 0:
                 # One early reading, asked for by an operator, does not make the next one late.
@@ -274,6 +276,11 @@ class ValueHistory:
             other = self.readings.get((device_id, ""))
             at = max(last + 1, other.until if other else 0)
         self.written[device_id, part, group] = at
+        if last is None:
+            # Read before this session, for example while this node was restarting. The value holds from
+            # the start of the session, and is looked up there.
+            at = max(at, self.floor)
+        self.session = min(self.session, max(at, self.floor))
         return at
 
     def leave(self, key, seen):
@@ -301,9 +308,11 @@ class ValueHistory:
             db.executemany("""INSERT INTO read_period VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET
                 until_ms = max(until_ms, excluded.until_ms), interval_ms = excluded.interval_ms""",
                 [(*period, *reached) for period, reached in self.periods.items()])
+            if self.saved_session is not None and self.saved_session != self.session:
+                db.execute("DELETE FROM value_session WHERE started_ms = ?", (self.saved_session,))
             db.execute("""INSERT INTO value_session (started_ms, until_ms) VALUES (?, ?)
                 ON CONFLICT (started_ms) DO UPDATE SET until_ms = excluded.until_ms""", (self.session, until))
-        self.rows, self.periods, self.until = {}, {}, until
+        self.rows, self.periods, self.until, self.saved_session = {}, {}, until, self.session
 
     # ----- the past of single values -----
 

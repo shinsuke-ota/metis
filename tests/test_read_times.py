@@ -98,11 +98,46 @@ def test_a_new_period_starts_with_the_new_value_only(history):
 
 
 def test_a_clock_set_back(history):
-    for at in (*range(1000, 1010), *range(500, 520)):
-        history.observe("n:d", hv(at // 1000), now=2000, read_at={"": at * 1000})
+    for step, at in enumerate((*range(1000, 1010), *range(500, 520))):
+        history.observe("n:d", hv(at // 1000), now=1000 + step, read_at={"": at * 1000})
     history.flush(now=2000)
     assert query(history.path, PERIODS) == [("", 500_000, 519_000), ("", 1_000_000, 1_009_000)]
     assert ("hv/v", 500_000, 0) in query(history.path, LOG)
+
+
+def test_an_outage_is_not_the_usual_interval(history):
+    for second in (1, 2, 100, 101, 120, 121):
+        history.observe("n:d", hv(1), now=second, read_at={"": second * 1000})
+    history.flush(now=121)
+    assert query(history.path, PERIODS) == [("", 1000, 2000), ("", 100_000, 101_000), ("", 120_000, 121_000)]
+
+
+def test_a_longer_interval_is_learned(history):
+    for second in (1, 2, 3, *range(60, 660, 60)):
+        history.observe("n:d", hv(1), now=second, read_at={"": second * 1000})
+    history.flush(now=600)
+    assert query(history.path, PERIODS) == [("", 1000, 3000), ("", 60_000, 60_000), ("", 120_000, 600_000)]
+
+
+def test_values_read_before_the_session_are_found(history):
+    history.observe("n:a", hv(1), now=2, read_at={"": 2000})
+    history.observe("n:b", hv(5), now=2, read_at={"": 1000})
+    history.flush(now=2)
+    history.observe("n:c", hv(7), now=9, read_at={"": 500})  # seen later still
+    history.flush(now=10)
+    assert query(history.path, "SELECT * FROM value_session") == [(500, 10_000)]
+    assert history.past("n:b", ["hv/v"], 0, 10)[0][2] == {"hv/v": 5}
+
+
+def test_unchanged_values_are_found_after_a_quick_restart(history):
+    history.observe("n:d", hv(1), now=100, read_at={"": 100_000})
+    history.flush(now=130)
+    again = ValueHistory(history.path)
+    for second in range(135, 400, 5):  # the first reading is from before the restart
+        again.observe("n:d", hv(1), now=second, read_at={"": max(100, (second // 60) * 60) * 1000})
+    again.flush(now=400)
+    assert query(history.path, "SELECT * FROM value_session") == [(100_000, 130_000), (130_001, 400_000)]
+    assert again.past("n:d", ["hv/v"], 200, 390) == [(200, 390, {"hv/v": 1})]
 
 
 def test_schema():
