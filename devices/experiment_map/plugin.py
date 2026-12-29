@@ -5,6 +5,10 @@ from datetime import datetime
 
 from devices.base import BaseDevice
 
+FIELDS = {"items": ("device_id",),
+          "assign": ("experiment_id", "logical_channel", "device_id", "item", "valid_from"),
+          "move_start": ("experiment_id", "logical_channel", "valid_from", "new_valid_from")}
+
 
 class ExperimentMapDevice(BaseDevice):
     def __init__(self):
@@ -24,23 +28,22 @@ class ExperimentMapDevice(BaseDevice):
         try:
             if name == "list":
                 return await asyncio.to_thread(history.assignments)
-            if name not in ("items", "assign"):
+            if name not in FIELDS:
                 raise ValueError("未対応の操作です")
             fields = []
-            for key in ("device_id",) if name == "items" else (
-                    "experiment_id", "logical_channel", "device_id", "item"):
+            for key in FIELDS[name]:
                 value = parameters.get(key)
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{key} を入力してください")
-                fields.append(value.strip())
+                value = value.strip()
+                if key in ("valid_from", "new_valid_from"):
+                    value = datetime.fromisoformat(value)
+                    if value.tzinfo is None:
+                        raise ValueError("開始日時にはタイムゾーンが必要です")
+                fields.append(value)
             if name == "items":
                 return await asyncio.to_thread(history.items, *fields)
-            start = parameters.get("valid_from") or None
-            if start is not None:
-                start = datetime.fromisoformat(start)
-                if start.tzinfo is None:
-                    raise ValueError("開始日時にはタイムゾーンが必要です")
-            await asyncio.to_thread(history.assign, *fields, start)
+            await asyncio.to_thread(history.assign if name == "assign" else history.move_start, *fields)
             return await asyncio.to_thread(history.assignments)
         except sqlite3.Error as error:
             raise ConnectionError("監視履歴の SQLite を読み書きできません") from error

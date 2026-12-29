@@ -274,52 +274,50 @@ class ValueHistory:
         groups = {item[:at] for item in items for at, letter in enumerate(item) if letter == "/"}
         return {"groups": sorted(groups - items), "items": sorted(items)}
 
-    def assign(self, experiment, logical, device_id, item, starts_at=None):
-        """The channel stands for item from starts_at on; its previous assignment ends then.
+    def assign(self, experiment, logical, device_id, item, starts_at):
+        """The channel stands for item from now on; its previous assignment ends then."""
+        start = round(starts_at.timestamp() * 1000)
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM value_series WHERE device_id = ? AND (item = ? OR (item > ? AND item < ?))",
+                              (device_id, item, item + "/", item + "0")).fetchone():
+                raise ValueError("監視履歴に保存されている機器と項目を指定してください")
+            previous = db.execute("""SELECT from_ms, until_ms FROM channel_assignment
+                WHERE experiment_id = ? AND logical_channel = ? ORDER BY from_ms DESC LIMIT 1""",
+                (experiment, logical)).fetchone()
+            if previous:
+                old_start, old_end = previous
+                if start <= old_start or old_end is not None and start < old_end:
+                    raise ValueError("開始日時は既存の割り当て期間と重ならない日時にしてください")
+                if old_end is None:
+                    db.execute("""UPDATE channel_assignment SET until_ms = ?
+                        WHERE experiment_id = ? AND logical_channel = ? AND from_ms = ?""",
+                        (start, experiment, logical, old_start))
+            db.execute("INSERT INTO channel_assignment VALUES (?, ?, ?, ?, ?, NULL)",
+                       (experiment, logical, device_id, item, start))
+        self.channels = self.read_channels()
 
-        Without starts_at that is as far back as the item was recorded if nothing came before it, else
-        now. The same item again with an earlier start corrects the start of the current assignment.
-        """
-        where = "device_id = ? AND (item = ? OR (item > ? AND item < ?))"
-        names = device_id, item, item + "/", item + "0"
+    def move_start(self, experiment, logical, starts_at, new_start):
+        """Correct when an assignment began. The one before it, if it ended there, ends at the new time."""
+        old, new = round(starts_at.timestamp() * 1000), round(new_start.timestamp() * 1000)
         current = "experiment_id = ? AND logical_channel = ? AND from_ms = ?"
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            series = [row[0] for row in db.execute(f"SELECT series FROM value_series WHERE {where}", names)]
-            if not series:
-                raise ValueError("監視履歴に保存されている機器と項目を指定してください")
-            periods = db.execute("""SELECT device_id, item, from_ms, until_ms FROM channel_assignment
-                WHERE experiment_id = ? AND logical_channel = ? ORDER BY from_ms DESC LIMIT 2""",
-                (experiment, logical)).fetchall()
-            same = bool(periods) and periods[0] == (device_id, item, periods[0][2], None)
-            if starts_at is not None:
-                start = round(starts_at.timestamp() * 1000)
-            elif len(periods) > same:
-                start = round(time() * 1000)
-            else:
-                start = min(first for one in series if (first := db.execute(
-                    "SELECT min(at_ms) FROM value_history WHERE series = ?", (one,)).fetchone()[0]) is not None)
-            if same:
-                old_start = periods[0][2]
-                if start >= old_start:
-                    raise ValueError("この呼び名は、すでに同じ項目を指しています。開始を早めるときは、今の開始より前の日時を入れてください")
-                if len(periods) > 1:
-                    _, _, before, end = periods[1]
-                    if start <= before:
-                        raise ValueError("開始日時は、１つ前の対応の開始より後にしてください")
-                    if end > start:
-                        db.execute(f"UPDATE channel_assignment SET until_ms = ? WHERE {current}",
-                                   (start, experiment, logical, before))
-                db.execute(f"UPDATE channel_assignment SET from_ms = ? WHERE {current}",
-                           (start, experiment, logical, old_start))
-            else:
-                if periods:
-                    _, _, old_start, old_end = periods[0]
-                    if start <= old_start or old_end is not None and start < old_end:
-                        raise ValueError("開始日時は既存の割り当て期間と重ならない日時にしてください")
-                    if old_end is None:
-                        db.execute(f"UPDATE channel_assignment SET until_ms = ? WHERE {current}",
-                                   (start, experiment, logical, old_start))
-                db.execute("INSERT INTO channel_assignment VALUES (?, ?, ?, ?, ?, NULL)",
-                           (experiment, logical, device_id, item, start))
+            found = db.execute(f"SELECT until_ms FROM channel_assignment WHERE {current}",
+                               (experiment, logical, old)).fetchone()
+            if not found:
+                raise ValueError("この対応は見つかりません。「機器と対応を更新」を押してください")
+            if found[0] is not None and new >= found[0]:
+                raise ValueError("開始日時は、この対応の終了より前にしてください")
+            before = db.execute("""SELECT from_ms, until_ms FROM channel_assignment
+                WHERE experiment_id = ? AND logical_channel = ? AND from_ms < ? ORDER BY from_ms DESC LIMIT 1""",
+                (experiment, logical, old)).fetchone()
+            if before:
+                start, end = before
+                if new <= start:
+                    raise ValueError("開始日時は、１つ前の対応の開始より後にしてください")
+                if end == old or end > new:
+                    db.execute(f"UPDATE channel_assignment SET until_ms = ? WHERE {current}",
+                               (new, experiment, logical, start))
+            db.execute(f"UPDATE channel_assignment SET from_ms = ? WHERE {current}", (new, experiment, logical, old))
         self.channels = self.read_channels()
