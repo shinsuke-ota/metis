@@ -1,31 +1,31 @@
-import { ref as s, useId as $, onMounted as A, onUnmounted as E, openBlock as i, createElementBlock as r, createElementVNode as e, toDisplayString as a, normalizeClass as B, Fragment as _, renderList as I, createCommentVNode as N, unref as P, withModifiers as S, createTextVNode as q, withDirectives as D, vModelText as M, defineComponent as L, h as j } from "vue";
+import { ref as a, useId as T, onMounted as U, onUnmounted as $, openBlock as i, createElementBlock as r, createElementVNode as e, toDisplayString as s, normalizeClass as V, Fragment as C, renderList as E, withModifiers as B, createCommentVNode as I, unref as N, createTextVNode as P, withDirectives as S, vModelText as q, defineComponent as L, h as j } from "vue";
 const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions" }, K = ["data-online"], Q = { class: "rph-mode" }, W = ["aria-checked"], X = {
   class: "rph-scroll",
   tabindex: "0",
   role: "region",
   "aria-label": "RPH-034 チャンネル"
-}, Y = { key: 0 }, Z = { key: 1 }, w = ["data-state"], ee = { scope: "row" }, te = { scope: "row" }, le = { class: "rph-number" }, ne = { class: "rph-number rph-measured" }, ae = { class: "rph-number" }, se = { class: "rph-number rph-measured" }, oe = ["disabled", "onClick"], ue = {
+}, Y = { key: 0 }, Z = { key: 1 }, w = ["data-state"], ee = { scope: "row" }, te = ["onSubmit"], le = ["value", "aria-label", "disabled", "onInput"], ne = ["disabled"], ae = { scope: "row" }, se = { class: "rph-number" }, oe = { class: "rph-number rph-measured" }, ue = { class: "rph-number" }, ie = { class: "rph-number rph-measured" }, re = ["disabled", "onClick"], ce = {
   key: 0,
   role: "status"
-}, ie = ["aria-labelledby"], re = { class: "hv-toolbar" }, ce = ["id"], de = ["disabled"], ve = ["onSubmit"], he = ["value", "aria-label", "disabled", "onInput"], pe = ["disabled"], be = {
+}, de = ["aria-labelledby"], ve = { class: "hv-toolbar" }, he = ["id"], pe = ["disabled"], be = {
   key: 0,
   role: "status"
 }, me = {
   __name: "Contents",
   props: { client: { type: Object, required: !0 } },
   setup(g) {
-    const h = g, v = s("dark"), d = s(!1), k = s(null), H = $(), c = s(!1), p = s(!1), y = s(Array.from({ length: 4 }, (n, t) => ({ channel: t + 1 }))), b = s({}), o = s(!1), u = s(""), x = s(""), m = s(""), f = s(4660), F = s("");
-    async function V() {
+    const h = g, v = a("dark"), d = a(!1), k = a(null), x = T(), c = a(!1), p = a(!1), b = a(Array.from({ length: 4 }, (n, t) => ({ channel: t + 1 }))), m = a({}), o = a(!1), u = a(""), F = a(""), f = a(""), _ = a(4660), H = a("");
+    async function A() {
       o.value = !0;
       try {
-        await h.client.request("configure", { host: m.value, port: Number(f.value) }), u.value = "接続設定を保存しました。";
+        await h.client.request("configure", { host: f.value, port: Number(_.value) }), u.value = "接続設定を保存しました。";
       } catch (n) {
         u.value = n.message;
       } finally {
         o.value = !1;
       }
     }
-    async function R(n) {
+    async function D(n) {
       o.value = !0;
       try {
         await h.client.request("off", { channel: n }), u.value = "CH " + n + " の設定電圧をゼロにしたことを確認しました。";
@@ -36,17 +36,15 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
       }
     }
     let O;
-    async function T(n) {
+    async function M(n) {
       if (!(o.value || !c.value)) {
         o.value = !0, u.value = "";
         try {
           const { label: t } = await h.client.request("set_label", {
             channel: n.channel,
-            label: b.value[n.channel] ?? n.label ?? ""
+            label: m.value[n.channel] ?? n.label ?? ""
           });
-          y.value = y.value.map(row => row.channel === n.channel ? { ...row, label: t } : row);
-          delete b.value[n.channel];
-          u.value = "表示名を保存しました。";
+          b.value = b.value.map((l) => l.channel === n.channel ? { ...l, label: t } : l), delete m.value[n.channel], u.value = "表示名を保存しました。";
         } catch (t) {
           u.value = t.message;
         } finally {
@@ -54,12 +52,12 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
         }
       }
     }
-    A(() => {
+    U(() => {
       v.value = localStorage.getItem("metis-hv-theme") === "light" ? "light" : "dark", O = h.client.subscribe("rph034", (n) => {
-        c.value = !!n.connected, "host" in n && (F.value = n.host, x.value = n.error || "", k.value?.open || (m.value = n.host, f.value = n.port)), p.value = c.value && !!n.online, Array.isArray(n.channels) && (y.value = n.channels);
+        c.value = !!n.connected, "host" in n && (H.value = n.host, F.value = n.error || "", k.value?.open || (f.value = n.host, _.value = n.port)), p.value = c.value && !!n.online, Array.isArray(n.channels) && (b.value = n.channels);
       });
-    }), E(() => O?.());
-    function U() {
+    }), $(() => O?.());
+    function R() {
       v.value = v.value === "dark" ? "light" : "dark", localStorage.setItem("metis-hv-theme", v.value);
     }
     return (n, t) => (i(), r("section", {
@@ -71,8 +69,8 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
         e("div", J, [
           e("button", {
             type: "button",
-            onClick: U
-          }, a(v.value === "dark" ? "ライト" : "ダーク"), 1),
+            onClick: R
+          }, s(v.value === "dark" ? "ライト" : "ダーク"), 1),
           e("button", {
             type: "button",
             "aria-label": "接続設定",
@@ -85,10 +83,10 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
         class: "hv-status",
         "data-online": p.value,
         role: "status"
-      }, a(c.value ? p.value ? "RBCP 読み出し中" : x.value || "電源との通信未設定" : "Metis ノード未接続"), 9, K),
+      }, s(c.value ? p.value ? "RBCP 読み出し中" : F.value || "電源との通信未設定" : "Metis ノード未接続"), 9, K),
       e("div", Q, [
         e("span", {
-          class: B({ "rph-active": !d.value })
+          class: V({ "rph-active": !d.value })
         }, "モニター", 2),
         e("button", {
           type: "button",
@@ -100,7 +98,7 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
           e("span", { "aria-hidden": "true" }, null, -1)
         ])], 8, W),
         e("span", {
-          class: B({ "rph-active": d.value })
+          class: V({ "rph-active": d.value })
         }, "詳細", 2)
       ]),
       e("div", X, [
@@ -112,101 +110,101 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
               e("th", { scope: "col" }, "出力", -1)
             ])])) : (i(), r("tr", Z, [...t[7] || (t[7] = [
               e("th", { scope: "col" }, "表示名", -1),
-              e("th", { scope: "col" }, "電圧設定（生値）", -1),
-              e("th", { scope: "col" }, "電圧実測（生値）", -1),
-              e("th", { scope: "col" }, "電流上限（生値）", -1),
-              e("th", { scope: "col" }, "電流実測（生値）", -1),
+              e("th", { scope: "col" }, "電圧設定（V）", -1),
+              e("th", { scope: "col" }, "電圧実測（V）", -1),
+              e("th", { scope: "col" }, "電流上限（µA）", -1),
+              e("th", { scope: "col" }, "電流実測（µA）", -1),
               e("th", { scope: "col" }, "出力", -1),
               e("th", { scope: "col" }, "操作", -1)
             ])]))
           ]),
           e("tbody", null, [
-            (i(!0), r(_, null, I(y.value, (l) => (i(), r("tr", {
+            (i(!0), r(C, null, E(b.value, (l) => (i(), r("tr", {
               key: l.channel,
               "data-state": !p.value || l.output == null ? "unknown" : l.output ? "on" : "off"
             }, [
-              d.value ? (i(), r(_, { key: 0 }, [
-                e("th", ee, "CH " + a(l.channel), 1),
+              d.value ? (i(), r(C, { key: 0 }, [
+                e("th", ee, "CH " + s(l.channel), 1),
                 e("td", null, [
                   e("form", {
-                    onSubmit: S((C) => T(l), ["prevent"])
+                    onSubmit: B((y) => M(l), ["prevent"])
                   }, [
                     e("input", {
-                      value: b.value[l.channel] ?? l.label ?? "",
+                      value: m.value[l.channel] ?? l.label ?? "",
                       "aria-label": "CH " + l.channel + " の表示名",
                       placeholder: "表示名",
                       maxlength: "100",
                       disabled: o.value || !c.value,
-                      onInput: (C) => b.value[l.channel] = C.target.value
-                    }, null, 40, he),
+                      onInput: (y) => m.value[l.channel] = y.target.value
+                    }, null, 40, le),
                     e("button", {
                       disabled: o.value || !c.value
-                    }, "保存", 8, pe)
-                  ], 40, ve)
+                    }, "保存", 8, ne)
+                  ], 40, te)
                 ]),
-                e("td", null, a(l.output == null ? "不明" : l.output ? "ON" : "OFF"), 1)
-              ], 64)) : (i(), r(_, { key: 1 }, [
-                e("th", te, a(l.label || "CH " + l.channel), 1),
-                e("td", le, a(l.set_voltage ?? "—"), 1),
-                e("td", ne, a(l.voltage ?? "—"), 1),
-                e("td", ae, a(l.current_limit ?? "—"), 1),
-                e("td", se, a(l.current ?? "—"), 1),
-                e("td", null, a(l.output == null ? "不明" : l.output ? "ON" : "OFF"), 1),
+                e("td", null, s(l.output == null ? "不明" : l.output ? "ON" : "OFF"), 1)
+              ], 64)) : (i(), r(C, { key: 1 }, [
+                e("th", ae, s(l.label || "CH " + l.channel), 1),
+                e("td", se, s(l.set_voltage ?? "—"), 1),
+                e("td", oe, s(l.voltage ?? "—"), 1),
+                e("td", ue, s(l.current_limit ?? "—"), 1),
+                e("td", ie, s(l.current ?? "—"), 1),
+                e("td", null, s(l.output == null ? "不明" : l.output ? "ON" : "OFF"), 1),
                 e("td", null, [
                   e("button", {
                     type: "button",
-                    disabled: o.value || !c.value || !F.value,
-                    onClick: (C) => R(l.channel)
-                  }, " OFF（設定値をゼロ） ", 8, oe)
+                    disabled: o.value || !c.value || !H.value,
+                    onClick: (y) => D(l.channel)
+                  }, " OFF（設定値をゼロ） ", 8, re)
                 ])
               ], 64))
             ], 8, w))), 128))
           ])
         ])
       ]),
-      u.value ? (i(), r("p", ue, a(u.value), 1)) : N("", !0),
+      u.value ? (i(), r("p", ce, s(u.value), 1)) : I("", !0),
       e("dialog", {
         ref_key: "settingsDialog",
         ref: k,
         class: "hv-settings",
-        "aria-labelledby": P(H)
+        "aria-labelledby": N(x)
       }, [
-        e("header", re, [
-          e("h3", { id: P(H) }, "接続設定", 8, ce),
+        e("header", ve, [
+          e("h3", { id: N(x) }, "接続設定", 8, he),
           t[8] || (t[8] = e("form", { method: "dialog" }, [
             e("button", null, "閉じる")
           ], -1))
         ]),
         e("form", {
           class: "hv-settings-form",
-          onSubmit: S(V, ["prevent"])
+          onSubmit: B(A, ["prevent"])
         }, [
           e("label", null, [
-            t[9] || (t[9] = q("RBCP IPv4 アドレス ", -1)),
-            D(e("input", {
-              "onUpdate:modelValue": t[2] || (t[2] = (l) => m.value = l),
+            t[9] || (t[9] = P("RBCP IPv4 アドレス ", -1)),
+            S(e("input", {
+              "onUpdate:modelValue": t[2] || (t[2] = (l) => f.value = l),
               placeholder: "未設定"
             }, null, 512), [
               [
-                M,
-                m.value,
+                q,
+                f.value,
                 void 0,
                 { trim: !0 }
               ]
             ])
           ]),
           e("label", null, [
-            t[10] || (t[10] = q("UDP ポート ", -1)),
-            D(e("input", {
-              "onUpdate:modelValue": t[3] || (t[3] = (l) => f.value = l),
+            t[10] || (t[10] = P("UDP ポート ", -1)),
+            S(e("input", {
+              "onUpdate:modelValue": t[3] || (t[3] = (l) => _.value = l),
               type: "number",
               min: "1",
               max: "65535",
               required: ""
             }, null, 512), [
               [
-                M,
-                f.value,
+                q,
+                _.value,
                 void 0,
                 { number: !0 }
               ]
@@ -214,10 +212,10 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
           ]),
           e("button", {
             disabled: o.value || !c.value
-          }, "接続設定を保存", 8, de)
+          }, "接続設定を保存", 8, pe)
         ], 32),
-        u.value ? (i(), r("p", be, a(u.value), 1)) : N("", !0)
-      ], 8, ie)
+        u.value ? (i(), r("p", be, s(u.value), 1)) : I("", !0)
+      ], 8, de)
     ], 8, z));
   }
 };

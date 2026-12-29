@@ -7,10 +7,10 @@ import trends as trends_module
 from devices.readings import (Readings, channel_readings, channel_series, device_readings, finite, module, sources,
                               stored, stored_key)
 from devices.registry import PLUGINS
+from tests.histories import held, open_history
 from tests.test_calculated_values import board, daq, entry
 from tests.test_tree import http, nodes, wait_for  # noqa: F401
 from trends import Trends, means
-from value_history import ValueHistory
 
 
 def moment(seconds):
@@ -45,8 +45,8 @@ def test_every_reading_is_found_in_the_history(tmp_path):
     }
     assert {info["plugin"]["plugin_id"] for info in devices.values()} == {
         name for name in PLUGINS if module(name)}
-    history = ValueHistory(tmp_path / "h.sqlite3")
-    history.observe_catalog(devices, now=100)
+    history = open_history(tmp_path / "h.sqlite3")
+    held(history, devices, 100, 130)
     history.flush(now=130)
     for device_id, info in devices.items():
         found = device_readings(info)
@@ -60,7 +60,7 @@ def test_every_reading_is_found_in_the_history(tmp_path):
             assert all(row[1:] == pytest.approx((value,) * 3) for row in found_again), (device_id, key)
     # What an instrument last said does not count while it is offline.
     devices["n:iseg"]["monitors"]["iseg"]["online"] = False
-    history.observe_catalog(devices, now=140)
+    held(history, devices, 140, 160)
     history.flush(now=160)
     places = stored("voltage:0/1/3")
     past = history.past("n:iseg", {i for p in places for i in (p.item, p.online) if i}, 100, 160)
@@ -69,11 +69,11 @@ def test_every_reading_is_found_in_the_history(tmp_path):
 
 def test_graph_starts_before_it_was_asked_for(tmp_path, monkeypatch):
     monkeypatch.setattr(trends_module, "CHUNK", 1000)
-    history, trends = ValueHistory(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
-    history.observe_catalog({"n:a": board({3: 10})}, now=10_000)
-    history.observe_catalog({"n:a": board({3: 30})}, now=11_005)  # held for 1005 s without a new row
+    history, trends = open_history(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
+    held(history, {"n:a": board({3: 10})}, 10_000, 11_004)
+    held(history, {"n:a": board({3: 30})}, 11_005, 11_999)  # held for 1005 s without a new row
     history.observe_catalog({"n:a": board({3: 30}, connected=False)}, now=12_000)
-    history.observe_catalog({"n:a": board({3: 50})}, now=12_500)
+    held(history, {"n:a": board({3: 50})}, 12_500, 13_000)
     history.flush(now=13_000)
     found = points(trends, history, "n:a/rate:3", 3600, 13_000)
     assert found.count(None) == 1 and 10_000 <= found[0][0] < 10_020
@@ -82,19 +82,30 @@ def test_graph_starts_before_it_was_asked_for(tmp_path, monkeypatch):
     gap = found.index(None)
     assert found[gap - 1][0] < 12_000 and found[gap + 1][0] >= 12_500
     # Later requests only add what is new, and a restarted node starts a period of its own.
+    held(history, {"n:a": board({3: 50})}, 13_010, 13_100)
     history.flush(now=13_100)
     assert points(trends, history, "n:a/rate:3", 3600, 13_100)[-1][0] > 13_080
-    history = ValueHistory(tmp_path / "h.sqlite3")
-    history.observe_catalog({"n:a": board({3: 70})}, now=13_300)
+    history = open_history(tmp_path / "h.sqlite3")
+    held(history, {"n:a": board({3: 70})}, 13_300, 13_400)
     history.flush(now=13_400)
     found = points(trends, history, "n:a/rate:3", 3600, 13_400)
     assert found.count(None) == 2 and found[-1][1] == 70
     assert points(trends, history, "n:b/rate:3", 3600, 13_400) == []
 
 
+def test_graph_of_the_past_while_no_device_is_there(tmp_path):
+    history = open_history(tmp_path / "h.sqlite3")
+    held(history, {"n:a": board({3: 10})}, 10_000, 10_100)
+    history.close()
+    again, trends = open_history(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
+    again.flush(now=10_500)
+    found = [p for p in points(trends, again, "n:a/rate:3", 600, 10_500) if p]
+    assert found[0][0] < 10_020 and 10_080 < found[-1][0] < 10_110
+
+
 def test_seconds_in_memory_win_over_the_history(tmp_path):
-    history, trends = ValueHistory(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
-    history.observe_catalog({"n:a": board({3: 10})}, now=10_000)
+    history, trends = open_history(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
+    held(history, {"n:a": board({3: 10})}, 10_000, 10_600)
     history.flush(now=10_600)
     for second in range(300, 600):
         trends.record({"n:a/rate:3": 10.0 + second % 2}, 10_000 + second)
@@ -107,9 +118,9 @@ def test_seconds_in_memory_win_over_the_history(tmp_path):
 
 
 def test_a_channel_is_followed_to_its_new_module(tmp_path):
-    history, trends = ValueHistory(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
+    history, trends = open_history(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
     catalog = {"n:a": board({3: 10, 4: 11}), "n:b": board({5: 90}), "n:daq": daq(1)}
-    history.observe_catalog(catalog, now=10_000)
+    held(history, catalog, 10_000, 11_000)
     history.flush(now=11_000)
     history.names.assign("be/am", "n:a", "amaneq/channels/3", moment(10_100))
     history.names.assign("be/am", "n:b", "amaneq/channels/5", moment(10_500))
@@ -120,7 +131,9 @@ def test_a_channel_is_followed_to_its_new_module(tmp_path):
     drawn = [p for p in points(trends, history, "channel/be%2Fam/rate/rate", 1000, 11_000, history.names.channels) if p]
     assert 10_100 <= drawn[0][0] < 10_120
     assert {p[1] for p in drawn if p[0] < 10_490} == {10} and {p[1] for p in drawn if p[0] > 10_510} == {90}
-    assert ValueHistory(tmp_path / "h.sqlite3").names.channels == history.names.channels
+    again = open_history(tmp_path / "h.sqlite3")
+    again.flush()
+    assert again.names.channels == history.names.channels
     assert sources("channel/nothing/rate/rate", history.names.channels) == []
     # An instance of a service is not the sum that the reading of the service shows.
     assert stored_key("nestdaq/services/a/instances/0/mb_in", "mb_in") is None
@@ -128,7 +141,7 @@ def test_a_channel_is_followed_to_its_new_module(tmp_path):
 
 
 def test_input_and_output_of_a_service_stay_apart_in_a_channel(tmp_path):
-    history = ValueHistory(tmp_path / "h.sqlite3")
+    history = open_history(tmp_path / "h.sqlite3")
     catalog = {"n:daq": daq(1)}
     catalog["n:daq"]["monitors"]["nestdaq"]["services"] = [
         {"service": "a", "instances": [{"instance": "a-0", "mb_in": 1, "mb_out": 2}]}]

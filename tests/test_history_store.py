@@ -60,7 +60,7 @@ KINDS = {"b": "change", "b/count": "series", "b/secret": "off"}
 @pytest.fixture
 def history(tmp_path, target):
     store = HistoryStore(target, tmp_path / "waiting.sqlite3")
-    history = ValueHistory(tmp_path / "old.sqlite3", store)
+    history = ValueHistory(store)
     yield history
     store.close()
 
@@ -85,7 +85,6 @@ def test_numbers_at_every_reading_and_the_rest_when_it_changes(history, target):
         see(history, second, board(7 if second < 3 else 8, online=second < 4))
     see(history, 5, board(8, online=False), read=4)  # not read again
     history.flush(now=NOW + 6)
-    history.store.flush()
     assert query(target, SAMPLES) == [("b/count", ms(second), 7 if second < 3 else 8) for second in range(5)]
     assert query(target, CHANGES) == [("b/limit", ms(0), 5, None), ("b/name", ms(0), None, "x"),
                                       ("b/online", ms(0), 1, None), ("b/online", ms(4), 0, None)]
@@ -95,9 +94,8 @@ def test_numbers_at_every_reading_and_the_rest_when_it_changes(history, target):
         "b/count": "series", "b/limit": "change", "b/name": "change", "b/online": "change"}
     history.observe("n:d", None, now=NOW + 7)
     history.flush(now=NOW + 7)
-    history.store.flush()
     gone = query(target, CHANGES)[4:]
-    assert {row[0] for row in gone} == {"b/limit", "b/name", "b/online"} and all(row[2:] == (None, None) for row in gone)
+    assert {row[0] for row in gone} == {"b/count", "b/limit", "b/name", "b/online"} and all(row[2:] == (None, None) for row in gone)
     assert len(query(target, SAMPLES)) == 5
 
 
@@ -105,7 +103,6 @@ def test_defaults_without_kinds(history, target):
     for second in range(2):
         history.observe("n:d", {"v": 1, "on": True, "text": "12", "gone": None}, now=NOW + second, read_at={"": ms(second)})
     history.flush(now=NOW + 2)
-    history.store.flush()
     assert query(target, SAMPLES) == [("v", ms(0), 1), ("v", ms(1), 1)]
     assert query(target, CHANGES) == [("on", ms(0), 1, None), ("text", ms(0), None, "12")]
 
@@ -118,18 +115,15 @@ def test_numbers_sent_as_text_and_a_change_of_kinds(history, target):
     seen(2, {"a": "off", "b": "change"})
     seen(3, {"a": "off", "b": "change"})
     history.flush(now=NOW + 4)
-    history.store.flush()
     assert query(target, SAMPLES) == [("a", ms(0), 1.5), ("b", ms(0), 2), ("a", ms(1), 1.5)]
     assert ("b", ms(1), 2, None) in query(target, CHANGES)
-    # The old tables show that the item was left out from then on.
-    assert query(str(history.path), "SELECT at_ms, value FROM value_log WHERE item = 'a' ORDER BY 1")[-1] == (ms(2), None)
+    assert ("a", ms(2), None, None) in query(target, CHANGES)  # left out from then on
 
 
 def test_minutes(history, target):
     for second in range(150):
         see(history, second, board(second))
     history.flush(now=NOW + 150)
-    history.store.flush()
     if "://" in target:
         import psycopg
         with psycopg.connect(target, autocommit=True) as db:
@@ -140,7 +134,7 @@ def test_minutes(history, target):
     assert query(target, sql) == expected
     see(history, 1000, board(0))
     late = Batch()
-    late.series["n:d", "b/count"] = "b/count", "series"
+    late.series["n:d", "b/count"] = "b/count", "series", ""
     late.samples["n:d", "b/count", ms(61) + 500] = 1000.0
     history.store.add(late)
     history.store.tidied = 0
@@ -157,7 +151,7 @@ def test_minutes_of_samples_that_waited_for_days(target, tmp_path):
     old = NOW * 1000 - 10 * history_store.DAY
     for part in range(2):  # the second batch belongs to the same minute
         batch = Batch()
-        batch.series["d", "v"] = "", "series"
+        batch.series["d", "v"] = "", "series", ""
         batch.samples = {("d", "v", old + 1000 * (part * 30 + second)): float(second) for second in range(30)}
         store.add(batch)
     store.flush()
@@ -171,7 +165,7 @@ def test_minutes_of_samples_that_waited_for_days(target, tmp_path):
 def test_waiting_values_stay_with_their_destination(tmp_path, monkeypatch):
     import node
     monkeypatch.setattr(node, "DB_PATH", tmp_path / "node.sqlite3")
-    one, other = (node.open_history(str(tmp_path / "old"), str(tmp_path / name)).store for name in "ab")
+    one, other = (node.open_history(str(tmp_path / name)).store for name in "ab")
     batch = Batch()
     batch.periods["d", "", 1] = 2, None
     one.waiting.add([batch])
@@ -181,7 +175,7 @@ def test_waiting_values_stay_with_their_destination(tmp_path, monkeypatch):
 def test_old_samples_go_and_minutes_stay_in_sqlite(tmp_path):
     path = str(tmp_path / "s.sqlite3")
     store, batch, old = HistoryStore(path, tmp_path / "w"), Batch(), int(time.time() * 1000) - 32 * history_store.DAY
-    batch.series["d", "v"] = "", "series"
+    batch.series["d", "v"] = "", "series", ""
     batch.samples = {("d", "v", old): 1.0, ("d", "v", old + 32 * history_store.DAY): 2.0}
     store.database.open()
     store.database.write(batch)
@@ -206,13 +200,12 @@ def test_nothing_is_lost_while_the_database_is_away(history, target, tmp_path, m
     for second in range(12):
         see(history, second, board(second))
         history.flush(now=NOW + second)
-        history.store.flush()
     assert history.store.status()["waiting"] == 12 and "not there" in history.store.status()["error"]
     # The node restarts, and the values that waited are written first.
     again = HistoryStore(target, tmp_path / "waiting.sqlite3")
     assert again.status()["waiting"] == 12
     batch = Batch()
-    batch.series["n:d", "b/count"] = "b/count", "series"
+    batch.series["n:d", "b/count"] = "b/count", "series", ""
     batch.samples["n:d", "b/count", ms(12)] = 12.0
     again.add(batch)
     again.flush()
@@ -227,7 +220,6 @@ def test_nothing_is_lost_while_the_database_is_away(history, target, tmp_path, m
 def test_text_postgres_cannot_take(history, target):
     see(history, 0, board(1, name="a\x00b\ud800"))
     history.flush(now=NOW + 1)
-    history.store.flush()
     assert history.store.status()["error"] == ""
     assert len(query(target, CHANGES)) == 3
 
@@ -271,11 +263,11 @@ def test_a_board_of_a_child_node(nodes, tmp_path, target):  # noqa: F811
     host = "127.0.0.33" if "://" in target else "127.0.0.32"
     board = FakeAmaneq(host)
     try:
-        parent = nodes("P", node_id="P", monitor_db=str(tmp_path / "old.sqlite3"), history_store=target)
+        parent = nodes("P", node_id="P", monitor_db=target)
         assert http("PUT", parent.url + "/api/config", {
-            "node_id": "P", "history_store": str(tmp_path / "old.sqlite3")})[0] == 422
+            "node_id": "P", "history_import": str(tmp_path / "nothing.sqlite3")})[0] == 422
         assert http("PUT", parent.url + "/api/config", {
-            "node_id": "P", "history_store": "postgresql://u:pw@127.0.0.1/x"})[0] == 422
+            "node_id": "P", "monitor_db": "postgresql://u:pw@127.0.0.1/x"})[0] == 422
         nodes("C", node_id="C", parent_ws=parent.ws, device_plugin="amaneq")
         wait_for(lambda: "C:amaneq" in parent.devices())
 
@@ -294,6 +286,6 @@ def test_a_board_of_a_child_node(nodes, tmp_path, target):  # noqa: F811
         assert len(found) == 31 and "amaneq/channels/5/count" not in found
         assert not query(target, "SELECT 1 FROM series WHERE item LIKE 'amaneq/channels/5/%'")
         assert ("amaneq/unsaved_channels", "[5]") in query(target, "SELECT item, text FROM change_log")
-        assert http("GET", parent.url + "/api/states")[1]["history_store"]["error"] == ""
+        assert http("GET", parent.url + "/api/states")[1]["history"]["error"] == ""
     finally:
         board.close()

@@ -5,13 +5,13 @@ from datetime import datetime, timezone
 
 import pytest
 
-import value_history
 from tests.fake_devices import FakeAmaneq
+from tests.histories import VALUES, open_history
 from tests.test_tree import http, nodes, wait_for  # noqa: F401
-from value_history import ValueHistory, flatten
+from value_history import flatten
 
 
-def rows(path, sql="SELECT device_id, item, at_ms, value FROM value_log ORDER BY at_ms, item", *parameters):
+def rows(path, sql=f"{VALUES} ORDER BY at_ms, item", *parameters):
     with closing(sqlite3.connect(path)) as db:
         return db.execute(sql, parameters).fetchall()
 
@@ -33,7 +33,7 @@ def test_every_kind_of_value_gets_an_item():
 
 def test_changes_disappearance_and_sessions(tmp_path):
     path = tmp_path / "h.sqlite3"
-    history = ValueHistory(path)
+    history = open_history(path)
     history.observe("n:d", {"a": 1, "b": "x", "password": "geheim", "url": "redis://:geheim@host"}, now=1)
     history.observe("n:d", {"a": 1, "b": "x", "password": "geheim", "url": "redis://:geheim@host"}, now=2)
     history.observe("n:d", {"a": 2, "b": "x"}, now=3)
@@ -45,19 +45,19 @@ def test_changes_disappearance_and_sessions(tmp_path):
         ("n:d", "a", 1000, 1), ("n:d", "b", 1000, "x"), ("n:d", "password", 1000, "***"),
         ("n:d", "url", 1000, "redis://:***@host"),
         ("n:d", "a", 3000, 2), ("n:d", "password", 3000, None), ("n:d", "url", 3000, None),
-        ("n:d", "a", 5000, None), ("n:d", "b", 5000, None),
+        ("n:d", "a", 3001, None), ("n:d", "b", 3001, None),
         ("n:d", "a", 6000, 2), ("n:d", "state", 6000, "healthy")]
     # A restarted node writes everything again, in a session of its own.
-    again = ValueHistory(path)
+    again = open_history(path)
     again.observe("n:d", {"a": 2}, now=100)
     again.flush(now=101)
     assert rows(path)[-1] == ("n:d", "a", 100000, 2)
-    assert rows(path, "SELECT * FROM value_session") == [(1000, 7000), (100000, 101000)]
+    assert rows(path, "SELECT from_ms, until_ms FROM read_period") == [(1000, 3000), (6000, 6000), (100000, 100000)]
 
 
 def test_values_changed_in_place_before_the_flush(tmp_path):
     path = tmp_path / "h.sqlite3"
-    history, values = ValueHistory(path), {"hooks": {"pre_start": "old"}, "list": [{"name": "x", "v": 1}]}
+    history, values = open_history(path), {"hooks": {"pre_start": "old"}, "list": [{"name": "x", "v": 1}]}
     history.observe("n:d", values, now=1)
     values["hooks"]["pre_start"], values["list"][0]["v"] = "new", 2
     history.observe("n:d", values, now=2)
@@ -68,7 +68,7 @@ def test_values_changed_in_place_before_the_flush(tmp_path):
 
 def test_a_channel_keeps_its_name_when_the_module_is_replaced(tmp_path):
     path = tmp_path / "h.sqlite3"
-    history = ValueHistory(path)
+    history = open_history(path)
 
     def moment(seconds):
         return datetime.fromtimestamp(seconds, timezone.utc)
@@ -85,37 +85,11 @@ def test_a_channel_keeps_its_name_when_the_module_is_replaced(tmp_path):
     with pytest.raises(ValueError):
         history.names.assign("dc1", "n:hv", "hv/channels/10/v", moment(3))
     history.names.assign("dc1", "n:hv", "hv/channels/10/v", moment(7))
-    assert rows(path, "SELECT part, at_ms, value FROM channel_log WHERE part != 'channel' ORDER BY at_ms") == [
+    assert rows(path, "SELECT part, at_ms, number FROM channel_log WHERE part != 'channel' ORDER BY at_ms") == [
         ("v", 3000, 100), ("v", 5000, 110), ("", 7000, 910), ("", 9000, 920)]
     assert [(entry["item"], entry["valid_until"]) for entry in history.names.listing()["channels"]] == [
         ("hv/channels/1", "1970-01-01T00:00:07+00:00"), ("hv/channels/10/v", None)]
     assert history.names.items("n:hv")["groups"] == ["hv", "hv/channels", "hv/channels/1", "hv/channels/10"]
-
-
-def test_unwritable_file_keeps_values_then_starts_over(tmp_path, monkeypatch):
-    path = tmp_path / "h.sqlite3"
-    history = ValueHistory(path)
-    write, broken = history.write, [True]
-
-    def failing(until):
-        if broken[0]:
-            raise sqlite3.OperationalError("disk full")
-        write(until)
-    monkeypatch.setattr(history, "write", failing)
-    history.observe("n:d", {"a": 1}, now=1)
-    history.flush(now=1)
-    broken[0] = False
-    history.flush(now=2)
-    assert rows(path) == [("n:d", "a", 1000, 1)]
-    broken[0] = True
-    monkeypatch.setattr(value_history, "MAX_WAITING", 0)
-    history.observe("n:d", {"a": 2}, now=3)
-    history.flush(now=3)
-    broken[0] = False
-    history.observe_catalog({"n:d": {"connected": True, "monitors": {"a": 2}, "state": "healthy"}}, now=9)
-    history.flush(now=9)
-    assert rows(path, "SELECT * FROM value_session") == [(1000, 2000), (9000, 9000)]
-    assert ("n:d", "a", 9000, 2) in rows(path)
 
 
 def test_parent_records_amaneq_and_rph034_of_its_children(nodes, tmp_path):  # noqa: F811
@@ -133,7 +107,7 @@ def test_parent_records_amaneq_and_rph034_of_its_children(nodes, tmp_path):  # n
         assert status == 200, body
 
         def latest(device_id, item):
-            found = rows(path, "SELECT value FROM value_log WHERE device_id=? AND item=? ORDER BY at_ms DESC", device_id, item)
+            found = rows(path, f"SELECT value FROM ({VALUES}) WHERE device_id=? AND item=? ORDER BY at_ms DESC", device_id, item)
             return found[0][0] if found else "never"
         wait_for(lambda: latest("C:amaneq", "amaneq/channels/31/count") not in ("never", None), 25)
         assert latest("C:amaneq", "amaneq/host") == "127.0.0.31"

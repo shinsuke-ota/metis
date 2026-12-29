@@ -28,10 +28,11 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 </fieldset>
 <fieldset>
 <legend>監視履歴</legend>
-<label>SQLite ファイル <input name="monitor_db" placeholder="例：monitor.sqlite3" autocomplete="off"></label>
-<p>ノード上のパスを指定します。このノードと配下のノードの、すべての機器のすべての監視値を保存します。親ノードだけに指定すれば足ります。空欄にすると、このノードでの履歴保存を停止します。</p>
-<label>新しい保存先（試験用） <input name="history_store" size="40" placeholder="例：postgresql:///metis" autocomplete="off"></label>
-<p>PostgreSQL + TimescaleDB の接続先か、別の SQLite ファイルを指定すると、同じ値をそちらの新しい表にも書きます。グラフと呼び名は、まだ上の SQLite ファイルを読みます。パスワードはここに書かず、<code>~/.pgpass</code> に書いてください。</p>
+<label>保存先 <input name="monitor_db" size="40" placeholder="例：monitor.sqlite3" autocomplete="off"></label>
+<p>このノードと配下のノードの、すべての機器のすべての監視値を保存します。親ノードだけに指定すれば足ります。ノード上の SQLite ファイルのパスか、PostgreSQL + TimescaleDB の接続先（例：<code>postgresql:///metis</code>）を指定します。SQLite ファイルは、NFS などのネットワーク上のディスクには置けません。パスワードはここに書かず、<code>~/.pgpass</code> に書いてください。空欄にすると、このノードでの保存を停止します。</p>
+<label>取り込む履歴 <input name="history_import" size="40" placeholder="前に使っていた SQLite ファイル" autocomplete="off"></label>
+<p>保存先を変えたときに、前の SQLite ファイルの履歴を新しい保存先へ写します。監視を続けながら進み、元のファイルは変えません。</p>
+<p id="history-status" role="status"></p>
 <label>保存のしかた
 <select name="monitor_mode">
 <option value="change">変わるたびに</option><option value="periodic">一定周期ごと</option>
@@ -109,8 +110,8 @@ async function load() {
       form.elements.device_plugin.append(option);
     }
     form.elements.device_plugin.value = data.device_plugin;
-    for (const key of ['monitor_db', 'history_store', 'monitor_mode', 'monitor_interval', 'request_timeout']) {
-      form.elements[key].value = data[key];
+    for (const key of ['monitor_db', 'history_import', 'monitor_mode', 'monitor_interval', 'request_timeout']) {
+      form.elements[key].value = form.elements[key].defaultValue = data[key];
     }
     form.elements.allowed_program_dirs.value = (data.allowed_program_dirs ?? []).join('\n');
     if (data.environment_program_dirs?.length) {
@@ -159,5 +160,27 @@ form.addEventListener('submit', async event => {
     message.textContent = '設定を保存しました。';
   } catch (error) { message.textContent = `保存できません: ${error.message}`; }
 });
+form.elements.monitor_db.addEventListener('change', event => {
+  // The history of a file that was used until now is wanted in the new place as well.
+  const before = event.target.defaultValue, now = event.target.value.trim(), older = form.elements.history_import;
+  if (before && now && now !== before && !before.includes('://') && older.value === older.defaultValue) older.value = before;
+});
+
+async function showHistory() {
+  const place = document.getElementById('history-status');
+  try {
+    const history = (await (await fetch('/api/states', {cache: 'no-store'})).json()).history;
+    const parts = [];
+    if (history?.error) parts.push(`保存できていません（値は一時ファイルに溜めています）：${history.error}`);
+    else if (history?.waiting) parts.push(`溜まっていた値を書いています：残り ${history.waiting}`);
+    else if (history?.written_at_ms) parts.push(`保存しています：最後の書き込み ${new Date(history.written_at_ms).toLocaleTimeString('ja-JP')}`);
+    const taken = history?.import;
+    if (taken?.error) parts.push(`${taken.file} を取り込めません：${taken.error}`);
+    else if (taken) parts.push(taken.done < taken.total ? `${taken.file} を取り込み中：${taken.done} / ${taken.total} 項目` : `${taken.file} の取り込みが終わりました`);
+    place.textContent = parts.join('　');
+  } catch { place.textContent = ''; }
+}
 load();
+showHistory();
+setInterval(showHistory, 5000);
 </script></body></html>

@@ -1,4 +1,5 @@
 from devices.summary import total
+from units import from_base
 
 ONLINE = "nestdaq/online"
 
@@ -11,13 +12,14 @@ def number(values):
 
 
 def summed(key):
-    return lambda values: total(value for name, value in values.items() if name.endswith(f"/{key}"))
+    return lambda values: from_base(total(value for name, value in values.items() if name.endswith(f"/{key}")), "MB/s")
 
 
 STORED = {"running": ("nestdaq/summary", lambda values: int(values.get("") == "RUNNING")),
           "run_number": ("nestdaq/latest_run_number", number),
           "mb_in:{}": ("nestdaq/services/{}/instances", summed("mb_in")),
           "mb_out:{}": ("nestdaq/services/{}/instances", summed("mb_out"))}
+UNITS = {f"nestdaq/services/{{}}/instances/{{}}/{key}": "MB/s" for key in ("mb_in", "mb_out")}
 
 
 def readings(monitors):
