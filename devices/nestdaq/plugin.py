@@ -101,6 +101,7 @@ class NestDAQDevice(BaseDevice):
         self.error = ""
         self.metrics_error = ""
         self.polled_at = None
+        self.read_at = None
         self.poll_task = None
         self.ticks = 0
         self.job = None
@@ -208,6 +209,7 @@ class NestDAQDevice(BaseDevice):
 
     async def poll(self):
         self.ticks += 1
+        read_at = time.time()
         try:
             client = self.client()
             self.instances = await asyncio.wait_for(model.read_instances(client, self.separator), POLL_TIMEOUT)
@@ -215,7 +217,7 @@ class NestDAQDevice(BaseDevice):
             if self.ticks % TOPOLOGY_EVERY == 1 or not self.online:
                 self.topology = await asyncio.wait_for(model.read_topology(client, self.separator), POLL_TIMEOUT)
                 await self.read_parameters()
-            self.online, self.error = True, ""
+            self.online, self.error, self.read_at = True, "", read_at
             self.check_auto_run()
         except (RedisError, OSError, ConnectionError, asyncio.TimeoutError) as exc:
             self.online, self.error = False, f"Redis に接続できません: {exc or type(exc).__name__}"
@@ -926,6 +928,10 @@ class NestDAQDevice(BaseDevice):
         return message + "".join(f"（ただし {warning}）" for warning in warnings)
 
     # ----- monitors -----
+
+    def read_times(self):
+        return {} if self.read_at is None else dict.fromkeys(
+            ("nestdaq/services", "nestdaq/summary", "nestdaq/run_number"), self.read_at)
 
     def monitors(self):
         services = {}

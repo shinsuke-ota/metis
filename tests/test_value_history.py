@@ -144,6 +144,12 @@ def test_parent_records_amaneq_and_rph034_of_its_children(nodes, tmp_path):  # n
             "valid_from": "2026-01-01T00:00:00+09:00"}})
         assert status == 200, body
         assert {part for part, in rows(path, "SELECT DISTINCT part FROM channel_log")} >= {"count", "channel"}
+        # The board's values have the times of its own readings; the unconnected supply was never read.
+        groups = dict(rows(path, """SELECT read_group, max(until_ms - from_ms) FROM read_period
+                                    WHERE device_id = 'C:amaneq' GROUP BY read_group"""))
+        assert {"", "amaneq/channels", "amaneq/scaler_frames", "amaneq/hbf_state", "amaneq/xadc"} == groups.keys()
+        assert groups["amaneq/channels"] >= 1000
+        assert rows(path, "SELECT DISTINCT read_group FROM read_period WHERE device_id = 'H:rph034'") == [("",)]
         child.stop()
         wait_for(lambda: latest("C:amaneq", "amaneq/channels/31/count") is None, 25)
         # An operator can turn recording off again.

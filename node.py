@@ -179,6 +179,8 @@ def parse_request_timeout(value):
 
 
 VALUES_FLUSH = 5  # seconds between writes of the value history
+STILL_READ = 0.9  # seconds: how often at most the same values are reported as read again
+CLOCK_OFFSET = 5  # seconds between the clocks of two nodes that are worth a warning
 
 
 class Operation(BaseModel):
@@ -245,6 +247,10 @@ class Node:
         self.changed = asyncio.Condition()
         self.revision = 0
         self.latest = {key: device.monitors() for key, device in self.devices.items()}
+        # instance -> {group of items: when it was read, in ms}
+        self.read_at = {key: self.read_times(device) for key, device in self.devices.items()}
+        self.parent_features = ()
+        self.clock_offsets = {}  # node ID -> seconds its clock is ahead of this one, if that is a lot
         self.sample_mode = self.config["monitor_mode"]
         self.sample_interval = float(self.config["monitor_interval"])
         if self.sample_mode not in ("change", "periodic") or not 0 < self.sample_interval < float("inf"):
@@ -322,6 +328,7 @@ class Node:
                                         "subtree": sorted(self.child_subtrees.get(child_id, ())),
                                         "blocked": sorted(self.child_blocked.get(child_id, ()))}
                              for child_id in self.children},
+                "clock_offsets": self.clock_offsets,
                 "upstream_error": self.upstream_error, "conflicts": list(self.conflicts)}
 
     def subtree(self, exclude=None):
@@ -486,13 +493,40 @@ class Node:
                 observe(self.catalog(), device_id)
             values = device.monitors()
             changed = values != self.latest.get(instance)
-            self.latest[instance] = values
+            read_at, known = self.read_times(device), self.read_at.get(instance)
+            if not changed and known and abs(read_at[""] - known[""]) < STILL_READ * 1000 \
+                    and {**read_at, "": 0} == {**known, "": 0}:
+                continue
+            self.latest[instance], self.read_at[instance] = values, read_at
+            self.observe_values(device_id, values, read_at)
             if changed:
-                self.observe_values(device_id, values)
                 await self.notify_change()
-                if self.devices.get(instance) is device:
-                    await self.forward_monitors(device_id, values)
+            if self.devices.get(instance) is device:
+                await self.forward_monitors(device_id, values, read_at, changed)
         await self.update_state()
+
+    @staticmethod
+    def read_times(device):
+        """When the values of a device were read, in ms. "" stands for all items that no other name covers."""
+        times = {"": time()}
+        try:
+            times.update(getattr(device, "read_times", dict)())
+            return {str(name): round(at * 1000) for name, at in times.items()}
+        except Exception:  # must never stop the node's monitoring loop
+            log.warning("%s gave no valid read times", type(device).__name__)
+            return {"": round(time() * 1000)}
+
+    def check_clock(self, device_id, read_at):
+        """Times are kept as the other node gave them, so its clock has to be right."""
+        node_id = device_id.split(":", 1)[0]
+        offset = read_at[""] / 1000 - time() if "" in read_at else 0
+        if abs(offset) < CLOCK_OFFSET:
+            self.clock_offsets.pop(node_id, None)
+            return
+        if node_id not in self.clock_offsets:
+            log.warning("the clock of %s differs by %.1f s; its values are recorded with its own times",
+                        node_id, offset)
+        self.clock_offsets[node_id] = round(offset, 1)
 
     async def record_trends(self):
         try:
@@ -502,10 +536,10 @@ class Node:
         except Exception:  # must never stop the node's monitoring loop
             log.exception("recording trends failed")
 
-    def observe_values(self, device_id, values):
-        """Hand changed values to the history at once; with periodic recording only record_values() does."""
+    def observe_values(self, device_id, values, read_at=None):
+        """Hand values and their times to the history at once; with periodic recording only record_values() does."""
         if self.value_history and self.sample_mode != "periodic":
-            self.value_history.observe(device_id, values)
+            self.value_history.observe(device_id, values, read_at=read_at)
 
     async def record_values(self):
         """Called every second. What changed in between is already waiting: see observe_values()."""
@@ -522,9 +556,15 @@ class Node:
         except Exception:  # must never stop the node's monitoring loop
             log.exception("recording monitor values failed")
 
-    async def forward_monitors(self, device_id, values):
-        if self.published(device_id):
-            await self.send_parent("monitor", device_id=device_id, monitors=values)
+    async def forward_monitors(self, device_id, values, read_at=None, changed=True):
+        """Pass values on, or only the time when they were read again and are the same."""
+        if not self.published(device_id):
+            return
+        times = {"read_at": read_at} if read_at and protocol.FEATURE_READ_TIMES in self.parent_features else {}
+        if changed:
+            await self.send_parent("monitor", device_id=device_id, monitors=values, **times)
+        elif times:
+            await self.send_parent("read_times", device_id=device_id, **times)
 
     async def receive_monitors(self, child_id, message):
         device_id = message.get("device_id")
@@ -532,13 +572,27 @@ class Node:
         advertised = self.advertisements.get(child_id, {})
         if device_id not in advertised or not isinstance(values, dict) or self.blocked(child_id, device_id):
             return
-        if advertised[device_id]["monitors"] == values:
+        info, read_at = advertised[device_id], message.get("read_at")
+        changed = info["monitors"] != values
+        if not changed and info.get("read_at") == read_at:
             return
-        advertised[device_id]["monitors"] = values
-        self.observe_values(device_id, values)
-        await self.notify_change()
-        await self.forward_monitors(device_id, values)
-        await self.publish_monitors()
+        info["monitors"] = values
+        if read_at is None:
+            info.pop("read_at", None)
+        else:
+            info["read_at"] = read_at
+            self.check_clock(device_id, read_at)
+        self.observe_values(device_id, values, read_at)
+        if changed:
+            await self.notify_change()
+        await self.forward_monitors(device_id, values, read_at, changed)
+        if changed:
+            await self.publish_monitors()
+
+    async def receive_read_times(self, child_id, message):
+        info = self.advertisements.get(child_id, {}).get(message["device_id"])
+        if info is not None:
+            await self.receive_monitors(child_id, {**message, "monitors": info["monitors"]})
 
     def catalog(self):
         devices = {}
@@ -552,6 +606,8 @@ class Node:
                 devices[device_id] = {"id": device_id, "connected": True, "plugin": manifest,
                                       "assets": device.assets, "monitors": self.latest.get(instance, {}),
                                       "state": state}
+                if instance in self.read_at:
+                    devices[device_id]["read_at"] = self.read_at[instance]
         local_ids = set(devices)
         for child_id, advertised in self.advertisements.items():
             for device_id, info in advertised.items():
@@ -726,6 +782,7 @@ async def upstream():
         finally:
             node.parent = None
             node.parent_version = 1
+            node.parent_features = ()
             with suppress(TopologyError):
                 await node.set_ancestors([])
         await asyncio.sleep(delay)
@@ -737,13 +794,14 @@ async def serve_parent(connection):
                             features=list(protocol.FEATURES))
     await connection.send(hello)
     first = None
-    version, ancestors = 1, None
+    version, ancestors, features = 1, None, ()
     try:
         raw = await asyncio.wait_for(connection.recv(), WELCOME_TIMEOUT)
         message = protocol.decode(raw)
         if message["type"] == "welcome":
             version = protocol.negotiate(message.get("v", 1)) or 1
             ancestors = message.get("path", [message["node_id"]])
+            features = message.get("features", ())
         else:
             first = message
     except asyncio.TimeoutError:
@@ -752,6 +810,7 @@ async def serve_parent(connection):
         log.warning("invalid first message from parent: %s", error)
     node.parent = connection
     node.parent_version = version
+    node.parent_features = features
     node.upstream_error = None
     if ancestors is not None:
         await node.set_ancestors(ancestors)
@@ -769,6 +828,10 @@ async def serve_parent(connection):
                 resync.clear()
                 previous = None
             catalog = {key: info for key, info in node.catalog().items() if node.published(key)}
+            if protocol.FEATURE_READ_TIMES not in features:
+                # An older node would keep the times and pass them on when they no longer fit the values.
+                catalog = {key: {name: value for name, value in info.items() if name != "read_at"}
+                           for key, info in catalog.items()}
             metadata = protocol.catalog_metadata(catalog)
             if previous is None or version < 2:
                 if metadata != previous:
@@ -1011,6 +1074,8 @@ async def put_config(values: Configuration):
     node.bind_plugin_services(devices)
     node.latest = {key: node.latest[key] if key in retained else device.monitors()
                    for key, device in devices.items()}
+    node.read_at = {key: node.read_at[key] if key in retained else node.read_times(device)
+                    for key, device in devices.items()}
     await node.close_devices(removed)
     await node.update_state()
     await node.notify_change()
@@ -1079,6 +1144,8 @@ async def child_connection(ws: WebSocket):
                 await node.update_child_subtree(child_id, message["subtree"])
             elif kind == "monitor":
                 await node.receive_monitors(child_id, message)
+            elif kind == "read_times":
+                await node.receive_read_times(child_id, message)
             elif kind == "state":
                 value = message["value"]
                 if value.get("state") in STATES:
@@ -1112,7 +1179,8 @@ async def child_connection(ws: WebSocket):
                 node.advertisements.pop(child_id, None)
                 node.child_states.pop(child_id, None)
             else:
-                for info in node.advertisements.get(child_id, {}).values():
+                for device_id, info in node.advertisements.get(child_id, {}).items():
+                    node.clock_offsets.pop(device_id.split(":", 1)[0], None)
                     info["connected"] = False
                     info["state"] = "unknown"
                 node.child_states[child_id] = {**node.child_states[child_id], "connected": False}

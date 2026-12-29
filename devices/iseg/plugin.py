@@ -2,7 +2,7 @@
 import asyncio
 import json
 import math
-from time import monotonic
+from time import monotonic, time
 from urllib.parse import urlsplit
 
 import websockets
@@ -45,6 +45,7 @@ class IsegDevice(BaseDevice):
         self.channels = {}
         self.values = {}
         self.last_ok = None
+        self.read_at = None
         self.error = ""
         self.poll_task = None
         self.next_poll = 0
@@ -119,7 +120,9 @@ class IsegDevice(BaseDevice):
                 async with self.connection() as socket:
                     session = await self.login(socket)
                     try:
+                        read_at = time()
                         self.values = await self.read(socket, session, self.config["lines"])
+                        self.read_at = read_at if self.values else self.read_at
                     finally:
                         await self.logout(socket, session)
                 self.last_ok = monotonic() if self.values else None
@@ -127,6 +130,9 @@ class IsegDevice(BaseDevice):
             except TRANSPORT_ERRORS:
                 self.last_ok = None
                 self.error = "iCS2 connection, login, or read failed"
+
+    def read_times(self):
+        return {} if self.read_at is None else {"iseg/modules": self.read_at}
 
     def status(self):
         if self.last_ok is None or monotonic() - self.last_ok > 12:

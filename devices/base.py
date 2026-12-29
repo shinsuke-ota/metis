@@ -56,6 +56,16 @@ class BaseDevice(ABC):
     def monitors(self):
         """Return the current monitor values by name."""
 
+    def read_times(self):
+        """When values were read from the device: {item or group of items: time.time()}.
+
+        For values that come from hardware or another program, e.g. {"iseg/modules": 1700000000.5}. The name is
+        the path in monitors(); the longest one that fits counts for an item. Leave a time as it is while reading
+        fails, so that "still the same" and "not read" can be told apart. All other values count as read
+        whenever the node asks for monitors().
+        """
+        return {}
+
     def status(self) -> DeviceStatus:
         """Return the current device status if the plugin defines one."""
         return DeviceStatus.UNDEFINED
