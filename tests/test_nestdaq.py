@@ -466,3 +466,16 @@ def test_missing_ip_only_matters_to_connected_services(linked, fake, redis_url):
     redis_cli(redis_url, "hdel", "daq_service:Sampler:Sampler-0:health", "hostIp")
     assert operate(linked, "start_run", services=["Builder"])[0] == 200
     assert "Sampler:Sampler-0" in finished(linked, "start_run")["message"]  # Builder connects to it
+
+
+def test_unlinked_bind_channel_does_not_block_the_next_run(linked, fake, redis_url):
+    assert operate(linked, "set_endpoint", service="Builder", channel="monitor",
+                   options={"type": "pub", "method": "bind"})[0] == 200
+    fake("Sampler=1", "Builder=1")
+    wait_for(lambda: len(counts(linked)) == 2)
+    for _ in range(2):
+        assert operate(linked, "start_run")[0] == 200
+        assert finished(linked, "start_run")["status"] == "succeeded"
+        assert operate(linked, "stop_run")[0] == 200
+        assert finished(linked, "stop_run")["status"] == "succeeded"
+        assert redis_cli(redis_url, "hget", "daq_service:Builder:Builder-0:channel:monitor", "bound") == "1"

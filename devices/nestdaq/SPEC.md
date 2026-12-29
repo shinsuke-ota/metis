@@ -190,7 +190,7 @@ METIS は段階を分け、全員が終えるまで次のコマンドを送り�
 |---|---|---|
 | 開始前 | 遷移の途中のプロセスがなく、全員が同じ状態にいる | 途中なら step_timeout まで待つ。状態が違えば中止し、「IDLE に戻す」を案内する |
 | 開始前と INITIALIZED | 対象のプロセスと、その接続相手の `health` に `hostIp` がある | 中止し、再起動が必要なプロセスを知らせる。nestdaq は `hostIp` を起動時にしか書かず、欠けたまま接続すると相手が落ちることがある |
-| 開始前（IDLE のとき） | 前回の `channel:*`・`socket:*` が消えている | step_timeout まで待つ。強制終了したプロセスの分は `--max-ttl` で消えるので、step_timeout は `--max-ttl` より長くする |
+| 開始前（IDLE のとき） | 前回の接続相手の一覧（`channel:<名前>:peer`）が消えている。リンクのない bind チャネルの `channel:<名前>` は nestdaq が消さずに残すので、対象にしない | step_timeout まで待つ。強制終了したプロセスの分は `--max-ttl` で消えるので、step_timeout は `--max-ttl` より長くする |
 | INITIALIZED | 各プロセスの `channel:<名前>:peer` が、いま居る相手のプロセスと過不足なく一致する | CONNECT に進まず中止する |
 | BOUND | bind 側の `bound` が 1、connect 側の `socket:*` にアドレスがある | step_timeout まで待つ |
 

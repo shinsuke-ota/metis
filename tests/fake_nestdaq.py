@@ -59,6 +59,11 @@ async def entered(client, instance, state):
     elif state == "BOUND":
         await asyncio.sleep(instance.late)
         mine = await links(client, instance)
+        # nestdaq marks a bound channel without a link too, and never deletes that key again.
+        async for key in client.scan_iter(f"daq_service:topology:endpoint:{instance.service}:*"):
+            channel = key.split(":")[4]
+            if channel not in [item[0] for item in mine] and await client.hget(key, "method") == "bind":
+                await client.hset(instance.key(f"channel:{channel}"), "bound", "1")
         for channel, method, *_ in mine:
             if method == "bind":
                 await client.hset(instance.key(f"socket:chans.{channel}.0"), "address", "tcp://127.0.0.1:22000")
@@ -72,7 +77,8 @@ async def entered(client, instance, state):
     elif state == "IDLE":
         for kind in ("channel", "socket"):
             async for key in client.scan_iter(instance.key(f"{kind}:*")):
-                await client.delete(key)
+                if kind == "socket" or await client.type(key) == "list" or await client.hget(key, "method"):
+                    await client.delete(key)
 
 
 async def transition(client, metrics, instance, command, delay, ttl):

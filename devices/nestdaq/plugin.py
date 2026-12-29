@@ -719,8 +719,11 @@ class NestDAQDevice(BaseDevice):
         async def leftovers():
             channels = await model.read_channels(self.client(), self.separator)
             return {f"{service}{self.separator}{instance}": "前回の接続情報が残っている"
-                    for service, instance in current if (service, instance) in channels}
-        # Deleted by RESET DEVICE; those of a killed process expire after its --max-ttl.
+                    for service, instance in current
+                    if any(item["peers"] for item in channels.get((service, instance), {}).values())}
+        # A process appends its peers to this list, so an old one would be counted twice. RESET DEVICE deletes
+        # it; that of a killed process expires after its --max-ttl. Other keys do not matter: nestdaq rewrites
+        # them, and leaves the channel hash of a bind channel without a link behind for ever.
         await self.wait_until(leftovers, "前回の接続情報が消えた状態")
 
     async def advance(self, services, before, command, after):
