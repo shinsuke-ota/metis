@@ -212,7 +212,7 @@ function sendCommand() {
 }
 
 function resetToIdle() {
-  if (!confirm('READY のプロセスに RESET TASK、DEVICE READY のプロセスに RESET DEVICE を送って IDLE に戻しますか？遷移の途中で止まっているプロセスには送りません。')) return;
+  if (!confirm('READY のプロセスに RESET TASK、DEVICE READY・BOUND・INITIALIZED のプロセスに RESET DEVICE を送って IDLE に戻しますか？遷移の途中で止まっているプロセスには送りません。')) return;
   run('reset_to_idle', {}, () => '受け付けました。結果はジョブ欄に出ます。');
 }
 
@@ -339,6 +339,9 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
     </header>
     <p v-if="data.error" class="nestdaq-error">{{ data.error }}</p>
     <p v-if="data.metrics_error" class="nestdaq-error">{{ data.metrics_error }}</p>
+    <p v-if="online && data.without_ip?.length" class="nestdaq-error" role="alert">
+      IP アドレスが Redis から消えているプロセスがあります: {{ data.without_ip.join(', ') }}。このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。
+    </p>
     <p v-if="message" class="nestdaq-message" role="status">{{ message }}</p>
     <p v-if="failure" class="nestdaq-error" role="alert">{{ failure }}</p>
 
@@ -380,7 +383,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
           </form>
         </div>
         <p v-if="data.daq_error_status" class="nestdaq-error">エラー状態（run_info:daq_error_status）: {{ data.daq_error_status }}</p>
-        <p class="nestdaq-row">開始: pre-start → CONNECT → INIT TASK → RUN{{ data.hbf_devices?.length ? ' → HBF ON' : '' }} → post-start。停止: pre-stop{{ data.hbf_devices?.length ? ' → HBF OFF' : '' }} → STOP{{ data.stop_to_idle ? ' → RESET TASK → RESET DEVICE' : '' }} → post-stop。各状態を最大 {{ data.step_timeout }} 秒待ちます。停止後に番号を 1 増やす: {{ data.auto_increment ? 'する' : 'しない' }}（接続設定で変更）。</p>
+        <p class="nestdaq-row">開始: pre-start → INIT DEVICE → BIND → CONNECT → INIT TASK → RUN{{ data.hbf_devices?.length ? ' → HBF ON' : '' }} → post-start。停止: pre-stop{{ data.hbf_devices?.length ? ' → HBF OFF' : '' }} → STOP{{ data.stop_to_idle ? ' → RESET TASK → RESET DEVICE' : '' }} → post-stop。各段階で全プロセスがそろうまで、最大 {{ data.step_timeout }} 秒待ちます。停止後に番号を 1 増やす: {{ data.auto_increment ? 'する' : 'しない' }}（接続設定で変更）。</p>
         <div v-if="job" class="nestdaq-job" :data-status="job.status" role="status">
           <strong>{{ jobNames[job.operation] ?? job.operation }}</strong>:
           {{ { running: '実行中', succeeded: '完了', failed: '失敗', cancelled: '中止' }[job.status] }}

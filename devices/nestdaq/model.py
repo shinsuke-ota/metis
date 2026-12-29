@@ -28,8 +28,11 @@ STATES = (
 
 # Commands DaqServicePlugin accepts in change_state (Constants.h).
 COMMANDS = (
-    "CONNECT", "INIT TASK", "RUN", "STOP", "RESET TASK", "RESET DEVICE", "END",
+    "INIT DEVICE", "BIND", "CONNECT", "INIT TASK", "RUN", "STOP", "RESET TASK", "RESET DEVICE", "END",
 )
+
+# States in which a process rests until the next command, in the order a start passes through them.
+STABLE_STATES = ("IDLE", "INITIALIZED", "BOUND", "DEVICE READY", "READY", "RUNNING")
 
 # Endpoint fields documented in nestdaq/scripts/README.md.
 ENDPOINT_FIELDS = (
@@ -267,6 +270,112 @@ def endpoint_options(options):
     if clean.get("method") not in ("bind", "connect"):
         raise ValueError("method は bind か connect です")
     return clean
+
+
+async def read_channels(client, sep=":"):
+    """What each process has published about its connections since INIT DEVICE.
+
+    {(service, instance): {channel: {"method", "bound", "peers", "addresses"}}}. nestdaq's TopologyConfig
+    writes the channel hash and its list of peers in INITIALIZING DEVICE, sets ``bound`` and the bound
+    addresses at BOUND, writes the resolved addresses of connecting channels once every peer is bound,
+    and deletes all of it in RESETTING DEVICE.
+    """
+    found = {}
+
+    def entry(service, instance, channel):
+        return found.setdefault((service, instance), {}).setdefault(
+            channel, {"method": "", "bound": False, "peers": [], "addresses": []})
+    channel_keys, peer_keys, socket_keys = [], [], []
+    for key in await scan(client, join(TOP, "*", "*", "channel", "*", sep=sep)):
+        parts = key.split(sep)
+        if len(parts) == 5 and parts[3] == "channel":
+            channel_keys.append((key, parts))
+        elif len(parts) == 6 and parts[3] == "channel" and parts[5] == "peer":
+            peer_keys.append((key, parts))
+    for key in await scan(client, join(TOP, "*", "*", "socket", "chans.*", sep=sep)):
+        parts = key.split(sep)
+        if len(parts) == 5 and parts[3] == "socket":
+            socket_keys.append((key, parts))
+    pipe = client.pipeline(transaction=False)
+    for key, _ in channel_keys:
+        pipe.hmget(key, "method", "bound")
+    for key, _ in peer_keys:
+        pipe.lrange(key, 0, -1)
+    for key, _ in socket_keys:
+        pipe.hget(key, "address")
+    values = iter(await pipe.execute() if channel_keys or peer_keys or socket_keys else [])
+    for _, parts in channel_keys:
+        method, bound = next(values)
+        entry(parts[1], parts[2], parts[4]).update(method=method or "", bound=(bound or "").lower() in ("1", "true"))
+    for _, parts in peer_keys:
+        entry(parts[1], parts[2], parts[4])["peers"] = next(values)
+    for _, parts in socket_keys:
+        channel = parts[4][len("chans."):].rpartition(".")[0]  # chans.<channel>.<index>
+        entry(parts[1], parts[2], channel)["addresses"].append(next(values) or "")
+    return found
+
+
+def peer_problems(instances, channels, topology, targets, sep=":"):
+    """Processes whose list of peers is not exactly the processes that are there: {name: reason}.
+
+    A process counts its peers once, in INIT DEVICE. One it missed (or counted twice, from a list left by
+    a killed process) stays wrong until RESET DEVICE, and both ends then wait for each other for ever.
+    """
+    endpoints = {(item["service"], item["channel"]) for item in topology["endpoints"]}
+    linked = {}
+    for link in topology["links"]:
+        near = (link["from_service"], link["from_channel"])
+        far = (link["to_service"], link["to_channel"])
+        if near[0] == far[0] or near not in endpoints or far not in endpoints:
+            continue
+        linked.setdefault(near, []).append(far)
+        linked.setdefault(far, []).append(near)
+    problems = {}
+    for (service, instance) in sorted(targets):
+        for (_, channel), others in sorted((item for item in linked.items() if item[0][0] == service)):
+            expected = sorted(join(TOP, peer, name, "channel", peer_channel, sep=sep)
+                              for peer, peer_channel in others
+                              for (peer_service, name) in instances if peer_service == peer)
+            seen = sorted(channels.get((service, instance), {}).get(channel, {}).get("peers", []))
+            if seen == expected:
+                continue
+            short = [key.split(sep)[2] for key in expected if key not in seen]
+            extra = [key.split(sep)[2] for key in dict.fromkeys(seen)
+                     if key not in expected or seen.count(key) > expected.count(key)]
+            problems[join(service, instance, sep=sep)] = f"{channel} の相手" + "、".join(
+                ([f" {'・'.join(short)} が抜けている"] if short else [])
+                + ([f" {'・'.join(extra)} が余分"] if extra else []))
+    return problems
+
+
+def unconnected(channels, targets, sep=":"):
+    """Processes at BOUND that have not yet published every address: {name: channels}."""
+    behind = {}
+    for (service, instance) in targets:
+        waiting = []
+        for name, item in sorted(channels.get((service, instance), {}).items()):
+            if item["method"] == "bind" and not item["bound"]:
+                waiting.append(name)
+            elif item["method"] == "connect" and not (item["addresses"] and all(
+                    address and "unspecified" not in address for address in item["addresses"])):
+                waiting.append(name)
+        if waiting:
+            behind[join(service, instance, sep=sep)] = "BOUND（接続先の確定待ち: " + "、".join(waiting) + "）"
+    return behind
+
+
+def with_peers(services, topology):
+    """The addressed services and those they are linked to."""
+    if "all" in services:
+        return ["all"]
+    ends = [(link["from_service"], link["to_service"]) for link in topology["links"]]
+    return sorted(set(services) | {b for a, b in ends if a in services} | {a for a, b in ends if b in services})
+
+
+def without_ip(instances, sep=":"):
+    """Processes whose health key lost hostIp; nestdaq writes it only when the process starts."""
+    return sorted(join(service, instance, sep=sep)
+                  for (service, instance), item in instances.items() if not item["ip"])
 
 
 def change_state_message(command, services=("all",), instances=("all",)):
