@@ -88,6 +88,7 @@
 | 種類 | キー・チャネル | 読み書き |
 |---|---|---|
 | プロセスの状態 | `daq_service:<service>:<instance>:fair-mq-state`, `:updatedTime`, `:health` | 読む |
+| プロセスの接続情報 | `daq_service:<service>:<instance>:channel:*`, `:socket:chans.*` | 読む |
 | 状態遷移コマンド | pub/sub チャネル `daqctl`（`change_state`、`services`、`instances` は `svc:inst` 形式） | 送る |
 | ラン情報 | `run_info:run_number`, `latest_run_number`, `run_comment`, `run_start_unix_time`, `daq_error_status` | 読む・書く |
 | スクリプト | `run_info:pre_start_script`, `post_start_script`, `pre_stop_script`, `post_stop_script` | 読む・書く |
@@ -125,6 +126,7 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 | summary | 全体の状態のまとめ |
 | services | サービスごとの状態数と、インスタンスごとの状態・ホスト・CPU・メモリ・レート |
 | run_number, latest_run_number, run_comment, run_start_unix_time, daq_error_status | ラン情報 |
+| without_ip | `health` に `hostIp` のないプロセス |
 | topology | endpoint と link |
 | parameters, parameter_notifications, parameters_error | パラメータと、keyspace 通知が有効か |
 | hooks, hook_timeout | スクリプトの設定 |
@@ -140,7 +142,7 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 |---|---|
 | unknown | Redis に届かない |
 | critical | ERROR のプロセスがある |
-| warning | 直前のジョブが失敗した |
+| warning | 直前のジョブが失敗した、または `hostIp` の欠けたプロセスがある |
 | healthy | 上のどれでもない |
 
 ### 2.6 ジョブ
@@ -154,14 +156,17 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 
 開始（`start_run {run_number?, services?}`）:
 
-1. ラン番号を設定する
-2. スケーラー記録（pre_start）→ pre-start スクリプト。スクリプトが失敗したらコマンドを送らずに中止する
-3. CONNECT → DEVICE READY を待つ
-4. INIT TASK → READY を待つ
-5. `latest_run_number` と `run_start_unix_time` を記録する
-6. RUN → RUNNING を待つ
-7. heartbeat frame を ON にする（失敗したら RUNNING のままジョブを失敗にし、以降は行わない）
-8. スケーラー記録（post_start）→ post-start スクリプト
+1. 開始前の確認（下の「足並みの確認」）。そろわなければ、何も書かず、コマンドも送らずに中止する
+2. ラン番号を設定する
+3. スケーラー記録（pre_start）→ pre-start スクリプト。スクリプトが失敗したらコマンドを送らずに中止する
+4. INIT DEVICE → INITIALIZED を待つ → 接続相手の数え方を確認する
+5. BIND → BOUND を待つ → 全員の接続先アドレスが決まるのを待つ
+6. CONNECT → DEVICE READY を待つ
+7. INIT TASK → READY を待つ
+8. `latest_run_number` と `run_start_unix_time` を記録する
+9. RUN → RUNNING を待つ
+10. heartbeat frame を ON にする（失敗したら RUNNING のままジョブを失敗にし、以降は行わない）
+11. スケーラー記録（post_start）→ post-start スクリプト
 
 停止（`stop_run {services?, increment?}`）:
 
@@ -176,12 +181,28 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 
 各段階では、ジョブを受け付けた時点のインスタンスがすべて目的の状態になるまで待ちます。途中でインスタンスが消えた（プロセスが落ちた）ときは、残りを進めずにジョブを失敗にします。
 
+#### 足並みの確認
+
+IDLE のプロセスに CONNECT を 1 回だけ送ると、NestDAQ の各プロセスは INIT DEVICE・BIND・CONNECT を自分のペースで続けて進めます。
+METIS は段階を分け、全員が終えるまで次のコマンドを送りません。あわせて次を確かめます（Redis のキーは nestdaq の TopologyConfig が書くもの）。
+
+| いつ | 確かめること | そろわないとき |
+|---|---|---|
+| 開始前 | 遷移の途中のプロセスがなく、全員が同じ状態にいる | 途中なら step_timeout まで待つ。状態が違えば中止し、「IDLE に戻す」を案内する |
+| 開始前と INITIALIZED | 全員の `health` に `hostIp` がある | 中止し、再起動が必要なプロセスを知らせる。nestdaq は `hostIp` を起動時にしか書かず、欠けたまま接続すると相手が落ちることがある |
+| 開始前（IDLE のとき） | 前回の `channel:*`・`socket:*` が消えている | step_timeout まで待つ。強制終了したプロセスの分は `--max-ttl` で消えるので、step_timeout は `--max-ttl` より長くする |
+| INITIALIZED | 各プロセスの `channel:<名前>:peer` が、いま居る相手のプロセスと過不足なく一致する | CONNECT に進まず中止する |
+| BOUND | bind 側の `bound` が 1、connect 側の `socket:*` にアドレスがある | step_timeout まで待つ |
+
+auto run の切り替えでは、停止の前にも `hostIp` を確かめます。欠けていればランを止めずに切り替えを中止します（次を開始できないとわかっているため）。
+`hostIp` の欠けたプロセスは監視値 `without_ip` にも出し、状態を warning にします。
+
 ### 2.8 その他の操作
 
 | 操作 | 内容 |
 |---|---|
 | change_state | 状態遷移コマンドを 1 回送る（待たない） |
-| reset_to_idle | RUNNING には STOP、READY には RESET TASK、DEVICE READY には RESET DEVICE を、インスタンスごとに送る。遷移の途中で止まったプロセスは対象外で、名前を報告する |
+| reset_to_idle | RUNNING には STOP、READY には RESET TASK、DEVICE READY・BOUND・INITIALIZED には RESET DEVICE を、インスタンスごとに送る。遷移の途中で止まったプロセスは対象外で、名前を報告する |
 | cancel_job | 待機を打ち切る |
 | set_run_number, increment_run_number, set_run_comment | ラン情報を書く |
 | set_hook, run_hook | スクリプトを設定する、1 つだけ実行する |
@@ -216,6 +237,7 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 ### 2.13 既知の制約
 
 - 遷移の途中で止まったプロセスは、METIS からは戻せません。プロセスの再起動が必要です（AmQStrTdcSampler と STFBuilder の FEMInfo のやりとりは時間切れがありません）。
+- DEVICE READY は接続処理を終えたという意味で、TCP がつながったことまでは Redis からわかりません。接続後に切れた場合は INIT TASK の待ち時間切れとして現れます。
 - 時刻の比較は METIS のノードの時計で行います。Redis 側の `updatedTime` の時刻ずれは、待ち時間に影響しません。
 
 ### 2.14 試験

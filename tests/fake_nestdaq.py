@@ -16,13 +16,15 @@ import redis.asyncio as aioredis
 # change_state command -> sequence of states it leads through, from any state before it.
 ORDER = ["IDLE", "INITIALIZING DEVICE", "INITIALIZED", "BINDING", "BOUND", "CONNECTING", "DEVICE READY",
          "INITIALIZING TASK", "READY", "RUNNING"]
-TARGET = {"CONNECT": "DEVICE READY", "INIT TASK": "READY", "RUN": "RUNNING"}
+TARGET = {"INIT DEVICE": "INITIALIZED", "BIND": "BOUND", "CONNECT": "DEVICE READY", "INIT TASK": "READY", "RUN": "RUNNING"}
 
 
 class Instance:
     def __init__(self, service, index):
         self.service, self.id = service, f"{service}-{index}"
         self.state = "IDLE"
+        self.blind = False  # overlooks one peer in INIT DEVICE
+        self.late = 0.0  # seconds between showing BOUND and publishing its addresses
 
     def key(self, name):
         return f"daq_service:{self.service}:{self.id}:{name}"
@@ -34,6 +36,45 @@ async def set_state(client, metrics, instance, state, ttl):
     await metrics.hset("metrics:state", instance.id, state)
 
 
+async def links(client, instance):
+    """[(own channel, method, peer service, peer channel)] from the topology in Redis."""
+    result = []
+    for key in sorted([key async for key in client.scan_iter("daq_service:topology:link:*")]):
+        ends = [end.split(":") for end in key[len("daq_service:topology:link:"):].split(",")]
+        for (service, channel), peer in (ends, ends[::-1]):
+            if service == instance.service:
+                method = await client.hget(f"daq_service:topology:endpoint:{service}:{channel}", "method")
+                result.append((channel, method, *peer))
+    return result
+
+
+async def entered(client, instance, state):
+    """TopologyConfig's work in a state, done after the state is shown (as in DaqServicePlugin)."""
+    if state == "INITIALIZING DEVICE":
+        for channel, method, service, peer_channel in await links(client, instance):
+            peers = sorted([key.split(":")[2] async for key in client.scan_iter(f"daq_service:{service}:*:fair-mq-state")])
+            await client.hset(instance.key(f"channel:{channel}"), mapping={"method": method, "bound": "0"})
+            await client.rpush(instance.key(f"channel:{channel}:peer"), *(
+                f"daq_service:{service}:{peer}:channel:{peer_channel}" for peer in peers[instance.blind:]))
+    elif state == "BOUND":
+        await asyncio.sleep(instance.late)
+        mine = await links(client, instance)
+        for channel, method, *_ in mine:
+            if method == "bind":
+                await client.hset(instance.key(f"socket:chans.{channel}.0"), "address", "tcp://127.0.0.1:22000")
+                await client.hset(instance.key(f"channel:{channel}"), "bound", "1")
+        for channel, method, *_ in mine:
+            if method == "connect":
+                for peer in await client.lrange(instance.key(f"channel:{channel}:peer"), 0, -1):
+                    while await client.hget(peer, "bound") != "1":
+                        await asyncio.sleep(0.05)
+                await client.hset(instance.key(f"socket:chans.{channel}.0"), "address", "tcp://127.0.0.1:22000")
+    elif state == "IDLE":
+        for kind in ("channel", "socket"):
+            async for key in client.scan_iter(instance.key(f"{kind}:*")):
+                await client.delete(key)
+
+
 async def transition(client, metrics, instance, command, delay, ttl):
     if command in TARGET:
         target = ORDER.index(TARGET[command])
@@ -42,11 +83,14 @@ async def transition(client, metrics, instance, command, delay, ttl):
         for state in ORDER[ORDER.index(instance.state) + 1: target + 1]:
             await asyncio.sleep(delay)
             await set_state(client, metrics, instance, state, ttl)
+            await entered(client, instance, state)
     elif command == "STOP" and instance.state == "RUNNING":
         await asyncio.sleep(delay)
         await set_state(client, metrics, instance, "READY", ttl)
     elif command in ("RESET DEVICE", "RESET TASK"):
         await asyncio.sleep(delay)
+        if command == "RESET DEVICE":
+            await entered(client, instance, "IDLE")
         await set_state(client, metrics, instance, "IDLE" if command == "RESET DEVICE" else "DEVICE READY", ttl)
     elif command == "END":
         await asyncio.sleep(delay)
@@ -54,11 +98,13 @@ async def transition(client, metrics, instance, command, delay, ttl):
         instance.state = "GONE"
 
 
-async def main(url, metrics_url, services, delay, ttl, stuck, vanish=frozenset()):
+async def main(url, metrics_url, services, delay, ttl, stuck, vanish=frozenset(),
+               blind=frozenset(), late=0.0):
     client = aioredis.Redis.from_url(url, decode_responses=True)
     metrics = aioredis.Redis.from_url(metrics_url or url, decode_responses=True)
     instances = [Instance(service, index) for service, count in services for index in range(count)]
     for instance in instances:
+        instance.blind, instance.late = instance.id in blind, late
         await set_state(client, metrics, instance, "IDLE", ttl)
         await client.hset(instance.key("health"), mapping={"hostName": "localhost", "hostIp": "127.0.0.1",
                                                             "uptime": "0", "serviceName": instance.service})
@@ -112,7 +158,10 @@ if __name__ == "__main__":
     parser.add_argument("--ttl", type=int, default=10)
     parser.add_argument("--stuck", action="append", default=[], help="instance id that ignores commands")
     parser.add_argument("--vanish", action="append", default=[], help="instance id that exits on its first command")
+    parser.add_argument("--blind", action="append", default=[], help="instance id that overlooks one of its peers")
+    parser.add_argument("--late", type=float, default=0.0, help="seconds from BOUND to publishing the addresses")
     parser.add_argument("services", nargs="+", help="Service=count")
     args = parser.parse_args()
     wanted = [(name, int(count)) for name, _, count in (item.partition("=") for item in args.services)]
-    asyncio.run(main(args.redis, args.metrics, wanted, args.delay, args.ttl, set(args.stuck), set(args.vanish)))
+    asyncio.run(main(args.redis, args.metrics, wanted, args.delay, args.ttl, set(args.stuck), set(args.vanish),
+                     set(args.blind), args.late))

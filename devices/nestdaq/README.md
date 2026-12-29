@@ -22,11 +22,11 @@
 
 1 秒ごとに `daq_service:<service>:<instance>:fair-mq-state` などを読み、サービスごとの状態数、各プロセスの状態・ホスト・CPU・メモリ・メッセージレート（`metrics:cpu-stat`、`metrics:ram-stat`、`metrics:num-msg`、`metrics:mb`）、ラン番号、トポロジー（5 秒ごと）を流します。`monitor_samples()` で CPU、メモリ、レート、状態番号、ラン番号を履歴にも渡します。
 
-状態判定: Redis に届かなければ `unknown`、ERROR のプロセスがあれば `critical`、直前のラン開始・停止ジョブが失敗していれば `warning`、それ以外は `healthy`。
+状態判定: Redis に届かなければ `unknown`、ERROR のプロセスがあれば `critical`、直前のラン開始・停止ジョブが失敗していれば `warning`（IP アドレスが Redis から消えたプロセスがあるときも `warning`）、それ以外は `healthy`。
 
 ## 操作
 
-- `start_run {run_number?, services?}`: 番号を設定 → pre-start スクリプト → CONNECT → DEVICE READY 待ち → INIT TASK → READY 待ち → `latest_run_number` と `run_start_unix_time` を記録 → RUN → RUNNING 待ち → post-start スクリプト。すでに済んでいる状態遷移は飛ばします。
+- `start_run {run_number?, services?}`: 足並みの確認 → 番号を設定 → pre-start スクリプト → INIT DEVICE → INITIALIZED 待ち → BIND → BOUND と接続先アドレスの確定待ち → CONNECT → DEVICE READY 待ち → INIT TASK → READY 待ち → `latest_run_number` と `run_start_unix_time` を記録 → RUN → RUNNING 待ち → post-start スクリプト。すでに済んでいる状態遷移は飛ばします。各段階で全プロセスがそろうまで次へ進みません（確かめる内容は [SPEC.md](SPEC.md) の 2.7）。
 - `stop_run {services?, increment?}`: pre-stop スクリプト → STOP → RUNNING がなくなるまで待つ →（stop_to_idle なら）RESET TASK → RESET DEVICE → IDLE 待ち → post-stop スクリプト → 番号を 1 増やす。
 - `cancel_job`: 待機を打ち切ります。送ったコマンドは取り消しません。
 - `set_run_number`、`increment_run_number`、`set_run_comment`（`run_info:run_comment`）、`change_state {command, services?, instances?}`（1 回送るだけで待たない）
@@ -82,7 +82,7 @@ python tests/fake_nestdaq.py --redis redis://127.0.0.1:6379/0 --metrics redis://
 
 ## 止まったときに IDLE に戻す（reset_to_idle）
 
-ジョブが失敗してプロセスの状態がそろわないときは、画面の「IDLE に戻す」（`reset_to_idle`）を使います。RUNNING には STOP、READY には RESET TASK、DEVICE READY には RESET DEVICE を、インスタンスごとに送ります。
+ジョブが失敗してプロセスの状態がそろわないときは、画面の「IDLE に戻す」（`reset_to_idle`）を使います。RUNNING には STOP、READY には RESET TASK、DEVICE READY・BOUND・INITIALIZED には RESET DEVICE を、インスタンスごとに送ります。
 遷移の途中（INITIALIZING TASK など）で止まったプロセスはコマンドを受け付けないので対象外です。名前を報告するので、そのプロセスを再起動してください。
 
 AmQStrTdcSampler は InitTask で FEMInfo を STFBuilder へ送り終えるまで、STFBuilder は受け取るまで待ち続けます（nestdaq-user-impl、時間切れなし）。両者のチャネルがつながっていないと、2 つとも INITIALIZING TASK のまま止まります。

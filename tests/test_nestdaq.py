@@ -30,13 +30,16 @@ def redis_url(tmp_path):
 def fake(redis_url):
     processes = []
 
-    def start(*services, stuck=(), vanish=()):
+    def start(*services, stuck=(), vanish=(), blind=(), late=0.0):
         command = [sys.executable, "tests/fake_nestdaq.py", "--redis", redis_url + "/0",
                    "--metrics", redis_url + "/1", *services]
         for name in stuck:
             command += ["--stuck", name]
         for name in vanish:
             command += ["--vanish", name]
+        for name in blind:
+            command += ["--blind", name]
+        command += ["--late", str(late)]
         process = subprocess.Popen(command, cwd=ROOT)
         processes.append(process)
         return process
@@ -125,7 +128,7 @@ def test_run_start_stop_and_operation_log(daq, fake):
     assert requests[1]["outcome"] == "rejected"
     published = [entry["parameters"]["command"] for entry in log
                  if entry["kind"] == "action" and entry["operation"] == "publish"]
-    assert published == ["RESET DEVICE", "RESET TASK", "STOP", "RUN", "INIT TASK", "CONNECT"]
+    assert published == ["RESET DEVICE", "RESET TASK", "STOP", "RUN", "INIT TASK", "CONNECT", "BIND", "INIT DEVICE"]
 
 
 def test_stuck_process_fails_the_job_without_retry(daq, fake):
@@ -139,7 +142,7 @@ def test_stuck_process_fails_the_job_without_retry(daq, fake):
     assert wait_for(lambda: daq.devices()["N:daq"]["state"] == "warning")
     published = [entry for entry in http("GET", daq.url + "/api/operation-log")[1]
                  if entry["operation"] == "publish"]
-    assert len(published) == 1  # CONNECT only, no retry
+    assert len(published) == 1  # INIT DEVICE only, no retry
 
 
 def test_process_that_dies_mid_job_fails_it(daq, fake):
@@ -330,7 +333,7 @@ def test_reset_to_idle_after_a_failed_start(daq, fake):
     wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}, "Sink": {"IDLE": 1}})
     assert operate(daq, "start_run")[0] == 200
     wait_for(lambda: monitor(daq)["job"]["status"] == "failed", timeout=20)
-    assert counts(daq) == {"Sampler": {"DEVICE READY": 1, "IDLE": 1}, "Sink": {"DEVICE READY": 1}}
+    assert counts(daq) == {"Sampler": {"INITIALIZED": 1, "IDLE": 1}, "Sink": {"INITIALIZED": 1}}
     status, body = operate(daq, "reset_to_idle")
     assert status == 200 and body["status"] == "accepted"
     job = wait_for(lambda: monitor(daq)["job"] if monitor(daq)["job"]["status"] != "running" else None, timeout=20)
@@ -341,3 +344,107 @@ def test_reset_to_idle_after_a_failed_start(daq, fake):
     # one RESET DEVICE per instance that could take it; the stuck Sampler-1 got nothing
     assert sorted(p["instances"][0] for p in published if p["command"] == "RESET DEVICE") == \
         ["Sampler:Sampler-0", "Sink:Sink-0"]
+
+
+def finished(node, operation):
+    """The job of this operation once it is no longer running."""
+    def look():
+        job = monitor(node)["job"]
+        return job if job and job["operation"] == operation and job["status"] != "running" else None
+    return wait_for(look, timeout=20)
+
+
+def published(node):
+    log = http("GET", node.url + "/api/operation-log?limit=200")[1]
+    return [entry["parameters"]["command"] for entry in reversed(log)
+            if entry["kind"] == "action" and entry["operation"] == "publish"]
+
+
+@pytest.fixture
+def linked(daq):
+    """Sampler:out (bind) → Builder:in (connect)."""
+    for service, channel, kind, method in (("Sampler", "out", "push", "bind"), ("Builder", "in", "pull", "connect")):
+        assert operate(daq, "set_endpoint", service=service, channel=channel,
+                       options={"type": kind, "method": method})[0] == 200
+    assert operate(daq, "add_link", from_service="Sampler", from_channel="out",
+                   to_service="Builder", to_channel="in")[0] == 200
+    return daq
+
+
+def test_connect_waits_until_every_address_is_known(linked, fake, redis_url):
+    fake("Sampler=2", "Builder=2", late=1.0)
+    wait_for(lambda: counts(linked) == {"Sampler": {"IDLE": 2}, "Builder": {"IDLE": 2}})
+    assert operate(linked, "start_run", run_number=1)[0] == 200
+    wait_for(lambda: "接続先アドレス" in monitor(linked)["job"]["step"])
+    assert published(linked) == ["INIT DEVICE", "BIND"]  # everybody shows BOUND, but CONNECT is held back
+    assert finished(linked, "start_run")["status"] == "succeeded"
+    assert published(linked) == ["INIT DEVICE", "BIND", "CONNECT", "INIT TASK", "RUN"]
+    assert operate(linked, "stop_run")[0] == 200
+    assert finished(linked, "stop_run")["status"] == "succeeded"
+    assert redis_cli(redis_url, "keys", "daq_service:Sampler:*:channel:*") == ""
+
+
+def test_overlooked_peer_stops_the_start_before_connecting(linked, fake):
+    fake("Sampler=2", "Builder=2", blind=["Builder-1"])
+    wait_for(lambda: counts(linked) == {"Sampler": {"IDLE": 2}, "Builder": {"IDLE": 2}})
+    assert operate(linked, "start_run")[0] == 200
+    job = finished(linked, "start_run")
+    assert job["status"] == "failed" and "Builder:Builder-1=in の相手 Sampler-0 が抜けている" in job["message"]
+    assert published(linked) == ["INIT DEVICE"]
+    assert operate(linked, "reset_to_idle")[0] == 200
+    assert finished(linked, "reset_to_idle")["status"] == "succeeded"
+
+
+def test_start_waits_for_what_a_killed_process_left(linked, fake, redis_url):
+    fake("Sampler=1", "Builder=1")
+    wait_for(lambda: counts(linked) == {"Sampler": {"IDLE": 1}, "Builder": {"IDLE": 1}})
+    left = "daq_service:Sampler:Sampler-0:channel:out:peer"
+    redis_cli(redis_url, "rpush", left, "daq_service:Builder:Builder-0:channel:in")
+    redis_cli(redis_url, "expire", left, "2")
+    assert operate(linked, "start_run")[0] == 200
+    assert finished(linked, "start_run")["status"] == "succeeded"
+
+    assert operate(linked, "stop_run")[0] == 200
+    assert finished(linked, "stop_run")["status"] == "succeeded"
+    redis_cli(redis_url, "rpush", left, "daq_service:Builder:Builder-0:channel:in")  # never expires
+    assert operate(linked, "start_run")[0] == 200
+    job = finished(linked, "start_run")
+    assert job["status"] == "failed" and "Sampler:Sampler-0=前回の接続情報が残っている" in job["message"]
+
+
+def test_missing_ip_refuses_a_start_and_keeps_an_auto_run_going(daq, fake, redis_url):
+    fake("Sampler=1", "Sink=1")
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}, "Sink": {"IDLE": 1}})
+    health = "daq_service:Sampler:Sampler-0:health"
+    redis_cli(redis_url, "hdel", health, "hostIp")
+    assert wait_for(lambda: monitor(daq)["without_ip"]) == ["Sampler:Sampler-0"]
+    assert wait_for(lambda: daq.devices()["N:daq"]["state"] == "warning")
+    assert operate(daq, "start_run", run_number=5)[0] == 200
+    job = finished(daq, "start_run")
+    assert job["status"] == "failed" and "Sampler:Sampler-0" in job["message"] and published(daq) == []
+    assert monitor(daq)["run_number"] is None  # refused before anything was written
+
+    redis_cli(redis_url, "hset", health, "hostIp", "127.0.0.1")
+    assert operate(daq, "start_run", run_number=5)[0] == 200
+    wait_for(lambda: monitor(daq)["summary"] == "RUNNING" and monitor(daq)["job"]["status"] == "succeeded")
+    redis_cli(redis_url, "hdel", health, "hostIp")
+    assert operate(daq, "configure", auto_run_enabled=True, auto_run_seconds=60)[0] == 200
+    wait_for(lambda: monitor(daq)["without_ip"])
+    redis_cli(redis_url, "set", "run_info:run_start_unix_time", str(int(time.time()) - 120))
+    job = finished(daq, "auto_run_change")
+    assert job["status"] == "failed" and "ランは止めずに続けています" in job["message"]
+    value = monitor(daq)
+    assert value["summary"] == "RUNNING" and value["auto_run_enabled"] is False
+    assert "STOP" not in published(daq)
+
+
+def test_start_refuses_processes_in_different_states(daq, fake):
+    fake("Sampler=2")
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 2}})
+    assert operate(daq, "change_state", command="CONNECT", services=["Sampler"],
+                   instances=["Sampler:Sampler-0"])[0] == 200
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1, "DEVICE READY": 1}})
+    assert operate(daq, "start_run")[0] == 200
+    job = finished(daq, "start_run")
+    assert job["status"] == "failed" and "状態がそろっていません" in job["message"]
+    assert "DEVICE READY: Sampler-0" in job["message"] and published(daq) == ["CONNECT"]

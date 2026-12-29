@@ -32,8 +32,10 @@ LOG = logging.getLogger("metis.nestdaq")
 POLL_TIMEOUT = 3.0
 WAIT_INTERVAL = 0.2
 TOPOLOGY_EVERY = 5  # ticks between topology reads
-CONNECTED = ("DEVICE READY", "READY", "RUNNING")
-INITIALIZED = ("READY", "RUNNING")
+# A start is taken one step at a time: nobody gets the next command before everybody finished this one.
+# (state every process rests in before the command, command, state to wait for)
+START_STEPS = (("IDLE", "INIT DEVICE", "INITIALIZED"), ("INITIALIZED", "BIND", "BOUND"),
+               ("BOUND", "CONNECT", "DEVICE READY"), ("DEVICE READY", "INIT TASK", "READY"))
 # Programs run around start and stop. Their command lines live in Redis under the same keys the
 # earlier metis_vue/metis_fastapi controller used, so both read the same configuration.
 HOOKS = ("pre_start", "post_start", "pre_stop", "post_stop")
@@ -253,6 +255,8 @@ class NestDAQDevice(BaseDevice):
     async def run_change(self, elapsed):
         """Stop the run and start the next one. A failure turns auto run off: it is never retried."""
         try:
+            # Do not stop a run that is taking data when the next one is known not to start.
+            self.refuse_without_ip(self.instances, "ランは止めずに続けています")
             await self.note("auto_run", f"{elapsed:.0f} 秒経過したためランを切り替えます")
             stopped = await self.run_stop(("all",), True)
             started = await self.run_start(None, ("all",))
@@ -464,17 +468,17 @@ class NestDAQDevice(BaseDevice):
         return self.start_job("reset_to_idle", self.reset_to_idle(), dict(self.instances))
 
     async def reset_to_idle(self):
-        """RUNNING → STOP, READY → RESET TASK, DEVICE READY → RESET DEVICE, one instance at a time.
+        """RUNNING → STOP, READY → RESET TASK, DEVICE READY/BOUND/INITIALIZED → RESET DEVICE, one instance at a time.
 
         A process inside a transition (for example INITIALIZING TASK in a device's InitTask loop)
         cannot take a command; it is left alone and named so that it can be restarted.
         """
         self.expected = set()  # processes may legitimately disappear while being reset by hand
-        steps = (("RUNNING", "STOP", ("READY",)), ("READY", "RESET TASK", ("DEVICE READY",)),
-                 ("DEVICE READY", "RESET DEVICE", ("IDLE",)))
-        for state, command, after in steps:
+        steps = ((("RUNNING",), "STOP", ("READY",)), (("READY",), "RESET TASK", ("DEVICE READY",)),
+                 (("DEVICE READY", "BOUND", "INITIALIZED"), "RESET DEVICE", ("IDLE",)))
+        for states, command, after in steps:
             self.instances = await model.read_instances(self.client(), self.separator)
-            targets = sorted(key for key, item in self.instances.items() if item["state"] == state)
+            targets = sorted(key for key, item in self.instances.items() if item["state"] in states)
             if not targets:
                 continue
             self.job["step"] = f"{command}（{len(targets)} 個）"
@@ -646,28 +650,33 @@ class NestDAQDevice(BaseDevice):
                         outcome="ok" if job["status"] == "succeeded" else job["status"],
                         parameters={"job_id": job["id"]})
 
-    async def wait_for(self, services, allowed, label):
-        """Wait until every addressed instance is in one of the allowed states.
+    async def not_yet(self, services, allowed, label):
+        """{process: state} of the addressed instances that are not in one of the allowed states.
 
         The instances present when the job was accepted must all stay: one whose
         key expires mid-run (the process died) fails the job instead of letting
         the rest of the pipeline carry on without it.
         """
+        self.instances = await model.read_instances(self.client(), self.separator)
+        current = model.selected(self.instances, services)
+        missing = sorted(f"{service}{self.separator}{instance}"
+                         for service, instance in self.expected - current.keys())
+        if missing:
+            raise JobFailed("対象の NestDAQ プロセスがいなくなりました: " + ", ".join(missing[:10]))
+        behind = {f"{service}{self.separator}{instance}": item["state"]
+                  for (service, instance), item in current.items() if item["state"] not in allowed}
+        if "ERROR" in behind.values():
+            raise JobFailed(f"{label} に失敗: ERROR 状態のプロセス {self.describe(behind)}")
+        return behind
+
+    async def wait_until(self, check, label):
+        """Repeat check() until it reports nobody behind; it returns {process: what it still waits for}."""
         self.job["step"] = f"{label} を待機中"
         deadline = asyncio.get_running_loop().time() + self.step_timeout
         while True:
-            self.instances = await model.read_instances(self.client(), self.separator)
-            current = model.selected(self.instances, services)
-            missing = sorted(f"{service}{self.separator}{instance}"
-                             for service, instance in self.expected - current.keys())
-            if missing:
-                raise JobFailed("対象の NestDAQ プロセスがいなくなりました: " + ", ".join(missing[:10]))
-            behind = {f"{service}{self.separator}{instance}": item["state"]
-                      for (service, instance), item in current.items() if item["state"] not in allowed}
+            behind = await check()
             if not behind:
                 return
-            if "ERROR" in behind.values():
-                raise JobFailed(f"{label} に失敗: ERROR 状態のプロセス {self.describe(behind)}")
             if asyncio.get_running_loop().time() > deadline:
                 hint = ""
                 if "INITIALIZING TASK" in behind.values():
@@ -676,6 +685,68 @@ class NestDAQDevice(BaseDevice):
                             "受け付けないので、再起動してから「IDLE に戻す」を使ってください")
                 raise JobFailed(f"{self.step_timeout:g} 秒以内に {label} になりませんでした: {self.describe(behind)}{hint}")
             await asyncio.sleep(WAIT_INTERVAL)
+
+    async def wait_for(self, services, allowed, label):
+        """Wait until every addressed instance is in one of the allowed states."""
+        await self.wait_until(lambda: self.not_yet(services, allowed, label), label)
+
+    def refuse_without_ip(self, instances, note):
+        names = model.without_ip(instances, self.separator)
+        if names:
+            raise JobFailed("IP アドレスが Redis から消えているプロセスがあります: " + ", ".join(names[:10])
+                            + "。このまま接続すると相手のプロセスが落ちることがあります。"
+                            + f"これらのプロセスを再起動してください（{note}）")
+
+    async def line_up(self, services):
+        """Before a start: everybody at rest in the same state, with nothing left from the last run."""
+        await self.wait_for(services, model.STABLE_STATES, "遷移途中のプロセスがない状態")
+        current = model.selected(self.instances, services)
+        self.refuse_without_ip(self.instances, "状態遷移コマンドは送っていません")
+        if len({item["state"] for item in current.values()}) > 1:
+            # For example a process restarted while the others stayed connected to its old address.
+            states = {}
+            for (_, instance), item in sorted(current.items()):
+                states.setdefault(item["state"], []).append(instance)
+            raise JobFailed("プロセスの状態がそろっていません（" + "、".join(
+                f"{state}: {', '.join(names[:5])}{f' ほか {len(names) - 5} 個' if len(names) > 5 else ''}"
+                for state, names in states.items())
+                + "）。「IDLE に戻す」でそろえてから開始してください。状態遷移コマンドは送っていません")
+        if not any(item["state"] == "IDLE" for item in current.values()):
+            return
+
+        async def leftovers():
+            channels = await model.read_channels(self.client(), self.separator)
+            return {f"{service}{self.separator}{instance}": "前回の接続情報が残っている"
+                    for service, instance in current if (service, instance) in channels}
+        # Deleted by RESET DEVICE; those of a killed process expire after its --max-ttl.
+        await self.wait_until(leftovers, "前回の接続情報が消えた状態")
+
+    async def advance(self, services, before, command, after):
+        """Send one command to processes that are all in the state before it, and wait for all of them."""
+        current = model.selected(await model.read_instances(self.client(), self.separator), services)
+        if not any(item["state"] == before for item in current.values()):
+            return  # this step was already done when the start was requested
+        self.job["step"] = command
+        await self.publish(command, services)
+        passed = model.STABLE_STATES[model.STABLE_STATES.index(after):]
+        await self.wait_for(services, passed, after)
+        targets = model.selected(self.instances, services)
+        if after == "INITIALIZED":
+            # The last moment to find out: connecting to a wrong set of peers hangs or kills processes.
+            self.refuse_without_ip(self.instances, "そのあと「IDLE に戻す」を使ってください")
+            problems = model.peer_problems(self.instances, await model.read_channels(self.client(), self.separator),
+                                           await model.read_topology(self.client(), self.separator),
+                                           targets, self.separator)
+            if problems:
+                raise JobFailed("接続相手の数え方がプロセス間で合っていません: " + self.describe(problems)
+                                + "。「IDLE に戻す」のあとで開始し直してください")
+        elif after == "BOUND":
+            # BOUND is shown before the process has looked up its peers' addresses.
+            async def looking_up():
+                return (await self.not_yet(services, passed, after)
+                        or model.unconnected(await model.read_channels(self.client(), self.separator),
+                                             targets, self.separator))
+            await self.wait_until(looking_up, "接続先アドレスが確定した状態")
 
     @staticmethod
     def describe(behind):
@@ -790,6 +861,7 @@ class NestDAQDevice(BaseDevice):
 
     async def run_start(self, number, services):
         client = self.client()
+        await self.line_up(services)
         if number is not None:
             await client.set("run_info:run_number", number)
             await self.note("set", f"run_info:run_number = {number}")
@@ -800,16 +872,8 @@ class NestDAQDevice(BaseDevice):
         if error:
             raise JobFailed(f"{error}。状態遷移コマンドは送っていません",
                             code=f"script_error:{model.HOOK_KEYS['pre_start']}")
-        current = model.selected(await model.read_instances(client, self.separator), services)
-        if any(item["state"] not in CONNECTED for item in current.values()):
-            self.job["step"] = "CONNECT"
-            await self.publish("CONNECT", services)
-            await self.wait_for(services, CONNECTED, "DEVICE READY")
-        current = model.selected(await model.read_instances(client, self.separator), services)
-        if any(item["state"] not in INITIALIZED for item in current.values()):
-            self.job["step"] = "INIT TASK"
-            await self.publish("INIT TASK", services)
-            await self.wait_for(services, INITIALIZED, "READY")
+        for before, command, after in START_STEPS:
+            await self.advance(services, before, command, after)
         run_number = await client.get("run_info:run_number")
         if run_number is not None:
             await client.set("run_info:latest_run_number", run_number)
@@ -842,7 +906,7 @@ class NestDAQDevice(BaseDevice):
             # Like the earlier controller: STOP → RESET TASK → RESET DEVICE, ending in IDLE.
             self.job["step"] = "RESET TASK"
             await self.publish("RESET TASK", services)
-            await self.wait_for(services, ("DEVICE READY", "IDLE"), "DEVICE READY")
+            await self.wait_for(services, ("DEVICE READY", "BOUND", "INITIALIZED", "IDLE"), "DEVICE READY")
             self.job["step"] = "RESET DEVICE"
             await self.publish("RESET DEVICE", services)
             await self.wait_for(services, ("IDLE",), "IDLE")
@@ -884,6 +948,7 @@ class NestDAQDevice(BaseDevice):
             "hbf_devices": self.hbf_devices, "auto_run_enabled": self.auto_run_enabled,
             "auto_run_seconds": self.auto_run_seconds,
             "allowed_dirs": [str(path) for path in allowed_dirs()],
+            "without_ip": model.without_ip(self.instances, self.separator),
             "summary": model.summarise(self.instances) if self.online else None,
             "run_number": self.run_info["run_number"], "latest_run_number": self.run_info["latest_run_number"],
 
@@ -918,7 +983,7 @@ class NestDAQDevice(BaseDevice):
             return DeviceStatus.UNKNOWN
         if any(item["state"] == "ERROR" for item in self.instances.values()):
             return DeviceStatus.CRITICAL
-        if self.job and self.job["status"] == "failed":
+        if self.job and self.job["status"] == "failed" or model.without_ip(self.instances):
             return DeviceStatus.WARNING
         return DeviceStatus.HEALTHY
 
