@@ -276,6 +276,9 @@ class ProcessDevice(BaseDevice):
 
     # ----- monitors -----
 
+    def history_kinds(self):
+        return {"processes": "change"}
+
     def monitors(self):
         processes = []
         for name, definition in self.definitions.items():

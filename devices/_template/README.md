@@ -11,6 +11,8 @@
 
 `read_times()` returns when values were read from the hardware or another program, as `{"example/channels": time.time()}` with paths of `monitors()`. Take the time where you read, and leave it unchanged while reading fails: the monitor history then keeps the time of the reading, and can tell "still the same" from "not read". Without it, values count as read each time the node calls `monitors()`.
 
+`history_kinds()` tells the monitor history how to keep values, e.g. `{"example": "change", "example/channels/*/voltage": "series"}`. Without it, every number gets a row per reading: declare settings and rarely changing numbers as `"change"`. See `devices/base.py`.
+
 Other optional hooks: `tick()` updates local values once per second, and `observe(catalog, own_id)` receives the local node's current visible device catalog whenever local/descendant data changes. The catalog maps device ID to `connected`, `state`, `monitors`, and plugin metadata. Implement `settings()` to return JSON-serializable configuration and `restore_settings(settings)` to restore it after a node restart; the framework saves it after a successful local operation. See `devices/counter_summary` for a plugin that observes selected descendant IDs, including IDs that have not connected yet.
 
 For a Git submodule, an example installation command from the node project root is `git submodule add <repository-url> devices/example`. The installed plugin is trusted Python and JavaScript code; review it before installing. The node does not download arbitrary code through its settings API.

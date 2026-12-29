@@ -208,6 +208,7 @@ rate('TDC:tdc1', 3) + rate('TDC:tdc1', 5)
 - 保存するノードが記録していた期間は `value_session` に残ります。期間の外（ノードの停止中など）の値は分かりません。書き込みは５秒ごとです。
 - 設定値や状態も、監視値に出ているものは入ります。AMANEQ のマスクと TDC レジスタは、METIS から読むか書くかしたときの値です。
 - 「保存のしかた」を「一定周期ごと」にすると、その周期ごとに見た値だけを保存します。保存量を減らしたいときに使います。
+- 保存しない項目もあります。AMANEQ のスケーラーで「監視履歴に保存するチャンネル」を OFF にしたもの、NestDAQ の `polled_at`、計算値の `text` と `at`（値と時刻の繰り返し）です。
 - 古い値は自動では消えません。保存量の目安は、毎秒読む AMANEQ 64 ch 1 台で 1 日約 0.25 GB です（模擬の値での計測）。
 - 子ノードとの通信が切れている間の値は、親の履歴には入りません。
 - パスワードなどの秘密の値は `***` に置き換えます。
@@ -235,6 +236,39 @@ SELECT read_group, from_ms, until_ms, interval_ms FROM read_period WHERE device_
 `at` は UTC です。値と単位は機器が返したままです（iseg なら `.../Status.voltageMeasure/value` と `.../unit`）。
 
 以前の版が書いた `monitor_history` 表は、ファイルに残りますが、もう書き足しません。
+
+### 新しい保存先（試験用）
+
+`/setup` の「新しい保存先」に、PostgreSQL の接続先か別の SQLite ファイルを指定すると、同じ値を新しい形の表にも書きます。どちらでも表と列は同じです。グラフ、チャンネルの呼び名、実験は、まだ「SQLite ファイル」のほうを読みます。
+
+| 表 | 中身 | 残す期間 |
+|---|---|---|
+| `series` | 項目の番号、機器、項目名、読み取りのまとまり、種類 | ずっと |
+| `sample` | 数値。読むたびに 1 行 | 31 日 |
+| `sample_1m` | 1 分ごとの平均、最小、最大、読んだ回数 | ずっと |
+| `change` | 状態、文字列、設定値など。変わったときに 1 行。`number` も `text` も空なら、消えた | ずっと |
+| `read_period` | 読めていた期間 | ずっと |
+
+時刻はすべて UNIX 時刻のミリ秒です。機器名と項目名で引くときは、ビュー `sample_log`、`minute_log`、`change_log` を使います。どの項目を `sample` に入れるかはプラグインが `history_kinds()` で決めます。決めていなければ、数値は `sample`、ほかは `change` に入ります。
+
+PostgreSQL には TimescaleDB の Community 版が必要です。表は METIS が作り、圧縮、1 分値、31 日を過ぎた値の削除は TimescaleDB が行います。
+
+```bash
+sudo -u postgres createuser metis            # METIS を動かす OS の利用者と同じ名前にする
+sudo -u postgres createdb -O metis metis
+sudo -u postgres psql metis -c 'CREATE EXTENSION timescaledb'
+pip install -r requirements.txt              # psycopg が増えています
+```
+
+同じ計算機の PostgreSQL なら、保存先は `postgresql:///metis` です。パスワードが要る場合は、保存先には書かず `~/.pgpass` に書きます。
+
+データベースに書けない間も監視は続き、値はノードのデータベースと同じ場所の `….waiting-….sqlite3` に溜まります。書けるようになると、古い順に書きます。ファイルは保存先ごとに別なので、保存先を変えると、前の保存先の残りは、元の保存先に戻すまで書かれません。4 GB を超えると古いものから捨てます。状態は `/api/states` の `history_store`（`waiting` は書かれていないまとまりの数、`error` は書けない理由）で分かります。
+
+```sql
+-- AMANEQ の ch 35 のレート、最近の 10 行
+SELECT at_ms, value FROM sample_log
+WHERE device_id = 'daq1:amaneq' AND item = 'amaneq/channels/35/rate' ORDER BY at_ms DESC LIMIT 10;
+```
 
 ### 実験とチャンネルの対応
 

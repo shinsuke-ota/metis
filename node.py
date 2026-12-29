@@ -26,6 +26,7 @@ from devices.base import DeviceStatus
 from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
+from history_store import HistoryStore, check_target, is_postgres
 from value_history import ValueHistory
 import summary_layout
 from devices.readings import Readings, sources
@@ -71,6 +72,7 @@ def load_config():
     defaults = {
         "node_id": "", "parent_ws": "", "device_plugin": "",
         "monitor_db": os.getenv("NODE_MONITOR_DB", ""),
+        "history_store": os.getenv("NODE_HISTORY_STORE", ""),
         "monitor_mode": os.getenv("NODE_MONITOR_MODE", "change"),
         "monitor_interval": os.getenv("NODE_MONITOR_INTERVAL", "60"),
         "request_timeout": os.getenv("NODE_REQUEST_TIMEOUT", str(DEFAULT_REQUEST_TIMEOUT)),
@@ -125,8 +127,17 @@ def validate_config(values, current):
         if parsed.scheme not in ("ws", "wss") or not parsed.hostname or parsed.path != "/ws/children" or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise HTTPException(422, "parent_ws must be ws(s)://host[:port]/ws/children")
     history = {key: getattr(values, key) if getattr(values, key) is not None else current[key]
-               for key in ("monitor_db", "monitor_mode", "monitor_interval", "request_timeout")}
-    history["monitor_db"] = history["monitor_db"].strip()
+               for key in ("monitor_db", "history_store", "monitor_mode", "monitor_interval", "request_timeout")}
+    history["monitor_db"], history["history_store"] = history["monitor_db"].strip(), history["history_store"].strip()
+    if target := history["history_store"]:
+        try:
+            check_target(target)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        if not history["monitor_db"]:
+            raise HTTPException(422, "新しい保存先を使うときも、今は SQLite ファイルの指定が必要です（グラフと呼び名がこれを読みます）")
+        if not is_postgres(target) and Path(target).resolve() == Path(history["monitor_db"]).resolve():
+            raise HTTPException(422, "新しい保存先には、監視履歴とは別のファイルを指定してください")
     try:
         interval = float(history["monitor_interval"])
     except ValueError:
@@ -212,11 +223,35 @@ class Configuration(BaseModel):
     management_publication: dict[str, bool] | None = None
     tab_visibility: dict[str, bool] | None = None
     monitor_db: str | None = None
+    history_store: str | None = None
     monitor_mode: str | None = None
     monitor_interval: str | None = None
     request_timeout: str | None = None
     # Directories whose programs plugins such as process and nestdaq may run on this host.
     allowed_program_dirs: list[str] | None = None
+
+
+def open_history(path, target):
+    """The store is opened when it is written to: its database may be down when the node starts."""
+    if not target:
+        return ValueHistory(path)
+    # A file per destination: what waits for one must not end up in another.
+    waiting = DB_PATH.with_suffix(f".waiting-{hashlib.sha256(target.encode()).hexdigest()[:8]}.sqlite3")
+    return ValueHistory(path, HistoryStore(target, waiting))
+
+
+def open_history_at_start(path, target):
+    try:
+        return open_history(path, target)
+    except (ImportError, ValueError):  # go on without the store rather than not at all
+        log.exception("cannot use the history store %s", target.split("@")[-1])
+        return open_history(path, "")
+
+
+def close_history(history):
+    history.flush()
+    if history.store:
+        history.store.close()
 
 
 class Node:
@@ -256,7 +291,8 @@ class Node:
         if self.sample_mode not in ("change", "periodic") or not 0 < self.sample_interval < float("inf"):
             raise ValueError("Invalid NODE_MONITOR_MODE or NODE_MONITOR_INTERVAL")
         history_path = self.config["monitor_db"]
-        self.value_history = ValueHistory(history_path) if history_path else None
+        self.value_history = open_history_at_start(history_path, self.config["history_store"]) if history_path else None
+        self.storing = None  # the task that writes to the history store
         self.values_observed = self.values_flushed = float("-inf")
         self.bind_plugin_services(self.devices)
         self.child_states = {}  # direct child ID -> last state and connection flag
@@ -316,7 +352,9 @@ class Node:
         return {"node_id": self.node_id, "state": self.state,
                 "self": "healthy" if self.node_id else "unknown",
                 "device": self.device_status(), "children": children,
-                "topology": self.topology()}
+                "topology": self.topology(),
+                "history_store": self.value_history.store.status()
+                if self.value_history and self.value_history.store else None}
 
     # ----- topology: tree-wide duplicate and loop detection -----
 
@@ -498,7 +536,7 @@ class Node:
                     and {**read_at, "": 0} == {**known, "": 0}:
                 continue
             self.latest[instance], self.read_at[instance] = values, read_at
-            self.observe_values(device_id, values, read_at)
+            self.observe_values(device_id, values, read_at, self.history_kinds(device))
             if changed:
                 await self.notify_change()
             if self.devices.get(instance) is device:
@@ -515,6 +553,14 @@ class Node:
         except Exception:  # must never stop the node's monitoring loop
             log.warning("%s gave no valid read times", type(device).__name__)
             return {"": round(time() * 1000)}
+
+    @staticmethod
+    def history_kinds(device):
+        try:
+            return {str(path): str(kind) for path, kind in getattr(device, "history_kinds", dict)().items()}
+        except Exception:  # must never stop the node's monitoring loop
+            log.warning("%s gave no valid history kinds", type(device).__name__)
+            return {}
 
     def check_clock(self, device_id, read_at):
         """Times are kept as the other node gave them, so its clock has to be right."""
@@ -536,10 +582,10 @@ class Node:
         except Exception:  # must never stop the node's monitoring loop
             log.exception("recording trends failed")
 
-    def observe_values(self, device_id, values, read_at=None):
+    def observe_values(self, device_id, values, read_at=None, kinds=None):
         """Hand values and their times to the history at once; with periodic recording only record_values() does."""
         if self.value_history and self.sample_mode != "periodic":
-            self.value_history.observe(device_id, values, read_at=read_at)
+            self.value_history.observe(device_id, values, read_at=read_at, kinds=kinds)
 
     async def record_values(self):
         """Called every second. What changed in between is already waiting: see observe_values()."""
@@ -553,6 +599,9 @@ class Node:
             if now - self.values_flushed >= VALUES_FLUSH:
                 self.values_flushed = now
                 await asyncio.to_thread(history.flush)
+                if history.store and (self.storing is None or self.storing.done()):
+                    # Not waited for: an unreachable database must not hold up the monitoring.
+                    self.storing = asyncio.create_task(asyncio.to_thread(history.store.flush))
         except Exception:  # must never stop the node's monitoring loop
             log.exception("recording monitor values failed")
 
@@ -582,7 +631,7 @@ class Node:
         else:
             info["read_at"] = read_at
             self.check_clock(device_id, read_at)
-        self.observe_values(device_id, values, read_at)
+        self.observe_values(device_id, values, read_at, info.get("history_kinds"))
         if changed:
             await self.notify_change()
         await self.forward_monitors(device_id, values, read_at, changed)
@@ -606,6 +655,8 @@ class Node:
                 devices[device_id] = {"id": device_id, "connected": True, "plugin": manifest,
                                       "assets": device.assets, "monitors": self.latest.get(instance, {}),
                                       "state": state}
+                if kinds := self.history_kinds(device):
+                    devices[device_id]["history_kinds"] = kinds
                 if instance in self.read_at:
                     devices[device_id]["read_at"] = self.read_at[instance]
         local_ids = set(devices)
@@ -918,7 +969,7 @@ async def lifespan(app):
         await node.close_devices()
         await asyncio.to_thread(node.trends.finish)
         if node.value_history:
-            await asyncio.to_thread(node.value_history.flush)
+            await asyncio.to_thread(close_history, node.value_history)
 
 
 app = FastAPI(title="Metis", version=METIS_VERSION, lifespan=lifespan)
@@ -1026,17 +1077,26 @@ async def get_config():
 async def put_config(values: Configuration):
     changed = validate_config(values, node.config)
     value_history = node.value_history
-    if changed["monitor_db"] != node.config["monitor_db"]:
+    if any(changed[key] != node.config[key] for key in ("monitor_db", "history_store")):
         try:
-            value_history = await asyncio.to_thread(ValueHistory, changed["monitor_db"]) if changed["monitor_db"] else None
+            value_history = await asyncio.to_thread(
+                open_history, changed["monitor_db"], changed["history_store"]) if changed["monitor_db"] else None
         except (sqlite3.Error, OSError, ValueError) as error:
             raise HTTPException(422, f"監視履歴の SQLite ファイルを開けません: {error}") from None
+        except ImportError:
+            raise HTTPException(422, "PostgreSQL に書くには psycopg が必要です: pip install -r requirements.txt") from None
+        if value_history and value_history.store:
+            try:
+                await asyncio.to_thread(value_history.store.check)
+            except value_history.store.database.errors as error:
+                raise HTTPException(422, f"新しい保存先を開けません: {error}") from None
     if value_history is not node.value_history and node.value_history:
-        await asyncio.to_thread(node.value_history.flush)
+        old, node.value_history = node.value_history, None
+        await asyncio.to_thread(close_history, old)
     before, after = registrations(node.config), registrations(changed)
     registration_changed = before != after
     connection_changed = any(changed[key] != node.config[key] for key in ("node_id", "parent_ws"))
-    timing_changed = any(changed[key] != node.config[key] for key in ("monitor_mode", "monitor_interval", "monitor_db"))
+    timing_changed = any(changed[key] != node.config[key] for key in ("monitor_mode", "monitor_interval", "monitor_db", "history_store"))
     def apply_monitor_config():
         programs.configured_dirs = changed["allowed_program_dirs"]
         node.request_timeout = float(changed["request_timeout"])

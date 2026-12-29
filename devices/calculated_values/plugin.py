@@ -262,6 +262,11 @@ class CalculatedValuesDevice(BaseDevice):
 
     # ----- monitor -----
 
+    def history_kinds(self):
+        return {
+            "values": "change", "values/items/*/value": "series", "values/items/*/missing_seconds": "series",
+            "values/items/*/text": "off", "values/items/*/at": "off"}  # these two repeat the value and its time
+
     def monitors(self):
         return {"values": {"device_id": self.own_id, "items": self.items}}
 

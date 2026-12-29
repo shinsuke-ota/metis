@@ -38,6 +38,12 @@ const masks = computed(() => online.value && Array.isArray(data.value.masked_cha
   ? new Set(data.value.masked_channels) : null);
 const maskChanges = computed(() => masks.value ? [...maskDraft.value].filter(
   ([channel, masked]) => masks.value.has(channel) !== masked) : []);
+const unsaved = computed(() => new Set(data.value.unsaved_channels ?? []));
+function save(numbers, saved) {
+  const left = new Set(unsaved.value);
+  for (const channel of numbers) saved ? left.delete(channel) : left.add(channel);
+  request('set_unsaved_channels', {channels: [...left]});
+}
 const maximum = computed(() => Math.max(0, ...channels.value.map(({rate}) => rate ?? 0)));
 const barLimit = computed(() => Number.isFinite(scalerLimit.value) && scalerLimit.value > 0
   ? scalerLimit.value : maximum.value);
@@ -70,6 +76,9 @@ async function request(operation, parameters) {
     }
     if (operation === 'initialize' && data.value.initialization?.id !== result.id) {
       data.value = {...data.value, initialization: result};
+    }
+    if (operation === 'set_unsaved_channels') {
+      data.value = {...data.value, unsaved_channels: result.unsaved_channels};
     }
     if (operation === 'set_scaler_interval') {
       data.value = {...data.value, scaler_interval: result.scaler_interval};
@@ -258,6 +267,28 @@ onUnmounted(() => stop?.());
           </tbody>
         </table>
       </div>
+      <details v-if="channels.length">
+        <summary>監視履歴に保存するチャンネル（{{ channels.filter(c => !unsaved.has(c.channel)).length }} / {{ channels.length }}）</summary>
+        <p class="amaneq-mask-note">OFF にすると、そのチャンネルの積算値とレートを監視履歴に保存しません。OFF の間の値は、あとから見られません。この画面の表示と TDC マスクは変わりません。計算値、グラフ、チャンネルの呼び名で使うチャンネルは ON のままにしてください。</p>
+        <div class="amaneq-mask-groups">
+          <fieldset v-for="group in maskGroups" :key="group.first">
+            <legend>CH {{ group.first }}–{{ group.first + 31 }} {{ group.label ?? '' }}</legend>
+            <div class="amaneq-mask-actions">
+              <button type="button" :disabled="busy || !data.connected" @click="save(group.rows.map(c => c.channel), true)">すべて ON</button>
+              <button type="button" :disabled="busy || !data.connected" @click="save(group.rows.map(c => c.channel), false)">すべて OFF</button>
+            </div>
+            <div class="amaneq-mask-channels">
+              <div v-for="c in group.rows" :key="c.channel" class="amaneq-mask-channel">
+                <span>{{ c.channel }}</span>
+                <button type="button" role="switch" class="amaneq-mask-switch"
+                        :aria-label="`CH ${c.channel} を監視履歴に保存`" :aria-checked="!unsaved.has(c.channel)"
+                        :disabled="busy || !data.connected" @click="save([c.channel], unsaved.has(c.channel))">
+                </button>
+              </div>
+            </div>
+          </fieldset>
+        </div>
+      </details>
     </section>
 
     <section v-else-if="tab === 'TDC Settings'">

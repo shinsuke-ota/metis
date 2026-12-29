@@ -8,6 +8,11 @@ group of items that are read together. Times are those of the reading, given by 
 device, and are not changed on the way. Values of older nodes come without: those get the time they
 arrived, and value_session, the periods in which this node was recording, has to do for them.
 
+A plugin can say what kind an item is (BaseDevice.history_kinds): "off" keeps it out of the history.
+With a HistoryStore the values also go to its tables, where every reading of a number has a row of its
+own (kind "series") and other values one per change. The tables here are to go once graphs and
+channel names read those.
+
 Names for the items, which stay the same when a module is replaced, are in channel_names.py.
 
 observe() is called on the event loop and only queues; flush() does the work in a thread.
@@ -22,6 +27,7 @@ from threading import Lock
 from time import time
 
 from channel_names import ChannelNames
+from history_store import Batch
 from operation_log import redact
 
 LOG = logging.getLogger(__name__)
@@ -73,8 +79,11 @@ def item_part(name):
     return name.replace("%2F", "/").replace("%25", "%")
 
 
-def flatten(value, path="", found=None):
-    """{item: number, text or None}. Lists without a stable name per entry become JSON text."""
+def flatten(value, path="", found=None, switches=None):
+    """{item: number, text or None}. Lists without a stable name per entry become JSON text.
+
+    switches: a set that gets the items that are true or false, which are kept as 1 or 0.
+    """
     found = {} if found is None else found
     if isinstance(value, list):
         names = list_names(value)
@@ -85,15 +94,18 @@ def flatten(value, path="", found=None):
         for name, entry in entries:
             part = item_name(str(name))
             item = f"{path}/{part}" if path else part
-            flatten(entry, item, found)
+            flatten(entry, item, found, switches)
     elif isinstance(value, bool):
         found[path] = int(value)
+        if switches is not None:
+            switches.add(path)
     elif isinstance(value, float):
         found[path] = value if math.isfinite(value) else None
     elif isinstance(value, int):
         found[path] = value if -2**63 <= value < 2**63 else str(value)
     elif value is None or isinstance(value, str):
-        found[path] = value
+        # Half a surrogate pair, which JSON can carry, cannot be written to any database.
+        found[path] = value if value is None or value.isascii() else value.encode("utf-8", "replace").decode()
     else:
         found[path] = json.dumps(value, ensure_ascii=False, default=str)
     return found
@@ -115,6 +127,34 @@ def group_of(item, groups):
                key=len, default=None)
 
 
+def kind_of(item, kinds):
+    """What a plugin says about an item: "series", "change", "off" or None.
+
+    The longest path that fits counts, and * stands for any one name, after the name itself. "off" always counts.
+    """
+    names, best, found = item.split("/"), (0, 0), None
+    for path, kind in kinds.items():
+        parts = path.split("/")
+        if len(parts) <= len(names) and all(part in ("*", name) for part, name in zip(parts, names)):
+            if kind == "off":
+                return kind
+            fit = len(parts), -parts.count("*")
+            if fit > best:
+                best, found = fit, kind
+    return found
+
+
+def reading_of(value, kind, switch):
+    """The number to write at every reading, or None for a value that is written when it changes."""
+    if value is None or kind == "change" or kind is None and (switch or isinstance(value, str)):
+        return None
+    try:
+        number = float(value)  # devices that send numbers as text: only if the plugin says "series"
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
 def longest_wait(usual):
     """ms without a reading after which a group with this usual interval is no longer being read."""
     return UNKNOWN_GAP if usual is None else max(SHORTEST_GAP, 3 * usual)
@@ -130,8 +170,14 @@ class Reading:
 
 
 class ValueHistory:
-    def __init__(self, path):
+    def __init__(self, path, store=None):
         self.path = path
+        self.store = store  # a HistoryStore that gets the values as well
+        self.batch = Batch()
+        self.kinds = {}  # (device, part) -> {path: kind} as its plugin gave them
+        self.known_kinds = {}  # device -> ({path: kind}, {item: kind} looked up already)
+        self.switches = {}  # (device, part) -> items that are true or false
+        self.numbers = {}  # (device, part) -> {item: number} written at every reading
         self.queued = {}  # (device, part) -> what was last handed over
         self.waiting = []  # observations not yet taken apart
         self.last = {}  # (device, part) -> {item: value} as last written
@@ -152,23 +198,25 @@ class ValueHistory:
             self.until = db.execute("SELECT max(until_ms) FROM value_session").fetchone()[0]
         self.names = ChannelNames(path)
 
-    def observe(self, device_id, values, part="monitors", now=None, read_at=None):
+    def observe(self, device_id, values, part="monitors", now=None, read_at=None, kinds=None):
         """values: a dict, or None when the device can no longer be seen.
 
         read_at: {group of items: when it was read, in ms}, as the device's node gave it, or None.
+        kinds: {path: kind of its items}, see kind_of().
         """
         key = device_id, part
+        kinds = kinds or {}
         if values is None:
             if self.queued.pop(key, None) is None:
                 return
-        elif key in self.queued and self.queued[key] == values:
+        elif key in self.queued and self.queued[key] == values and self.kinds.get(key, {}) == kinds:
             if not read_at or part != "monitors" or self.times.get(key) == read_at:
                 return
             values = SAME
         else:
             values = self.queued[key] = snapshot(values)
-        self.times[key] = read_at
-        self.waiting.append((key, values, int((time() if now is None else now) * 1000), read_at))
+        self.times[key], self.kinds[key] = read_at, kinds
+        self.waiting.append((key, values, int((time() if now is None else now) * 1000), read_at, kinds))
 
     def observe_catalog(self, catalog, now=None):
         """All devices as they are now, which also shows the ones that have gone."""
@@ -176,8 +224,8 @@ class ValueHistory:
         seen = {device_id for device_id, info in catalog.items() if info.get("connected")}
         for device_id in seen:
             info = catalog[device_id]
-            read_at = info.get("read_at")
-            self.observe(device_id, info.get("monitors") or {}, now=now, read_at=read_at)
+            read_at, kinds = info.get("read_at"), info.get("history_kinds")
+            self.observe(device_id, info.get("monitors") or {}, now=now, read_at=read_at, kinds=kinds)
             self.observe(device_id, {"state": info.get("state")}, "state", now, read_at)
         for device_id, part in list(self.queued):
             if device_id not in seen:
@@ -188,30 +236,45 @@ class ValueHistory:
         with self.lock:
             now_ms = int((time() if now is None else now) * 1000)
             waiting, self.waiting = self.waiting, []
-            for key, values, seen, read_at in waiting:
+            for key, values, seen, read_at, kinds in waiting:
                 if self.session is None:
                     self.session = seen
                     self.floor = max(seen - UNKNOWN_GAP, 0 if self.until is None else min(self.until + 1, seen))
+                switches = set()
                 try:
-                    current = {} if values is None or values is SAME else flatten(redact(values))
+                    current = {} if values is None or values is SAME else flatten(redact(values), switches=switches)
                 except Exception:  # one odd plugin must not stop the others from being recorded
                     LOG.exception("Could not take the values of %s apart", key[0])
                     continue
                 if values is None:
                     self.leave(key, seen)
                     continue
-                started = self.read(key[0], read_at)
+                started, advanced = self.read(key[0], read_at)
+                renewed = False  # whether items may have become another kind
                 before = self.last.get(key, {})
+                if key[1] == "monitors" and values is not SAME:
+                    renewed = self.known_kinds.get(key[0], (None,))[0] != kinds
+                    if renewed:
+                        self.known_kinds[key[0]] = kinds, {}
+                        self.numbers.pop(key, None)
+                    current = {item: value for item, value in current.items() if self.kind(key, item) != "off"}
                 if started:
                     self.repeat(key[0], started, seen, but=None if values is SAME else key[1])
+                if self.store:
+                    self.read_again(key[0], advanced, current if values is not SAME and key[1] == "monitors" else {})
                 if values is SAME:
                     continue
                 groups = self.groups[key[0]]
                 changed = {item: value for item, value in current.items()
-                           if before.get(item) != value or value is not None and group_of(item, groups) in started}
+                           if before.get(item) != value
+                           or value is not None and (renewed or group_of(item, groups) in started)}
                 changed.update(dict.fromkeys(before.keys() - current.keys()))
+                self.switches[key] = switches
                 self.put(key, changed, seen)
                 self.last[key] = {item: value for item, value in current.items() if value is not None}
+            if self.store:
+                self.store.add(self.batch)
+                self.batch = Batch()
             if self.session is None:
                 return
             try:
@@ -224,11 +287,37 @@ class ValueHistory:
                     LOG.error("Dropping %d unsaved monitor values", len(self.rows))
                     self.rows, self.last, self.queued, self.session, self.saved_session = {}, {}, {}, None, None
                     self.times, self.groups, self.readings, self.written, self.periods = {}, {}, {}, {}, {}
+                    self.numbers = {}
+
+    def kind(self, key, item):
+        """What the plugin says about an item; None when it says nothing."""
+        if key[1] != "monitors" or key[0] not in self.known_kinds:
+            return None
+        kinds, known = self.known_kinds[key[0]]
+        if item not in known:
+            known[item] = kind_of(item, kinds)
+        return known[item]
+
+    def read_again(self, device_id, advanced, current):
+        """Numbers that were read again and are the same have a row of their own in the store.
+
+        current: the values that come with this reading, if any; the changed ones are not for here.
+        """
+        numbers = self.numbers.get((device_id, "monitors"), {})
+        last = self.last.get((device_id, "monitors"), {})
+        for item, number in numbers.items():
+            group = group_of(item, self.groups[device_id])
+            if group in advanced and (not current or current.get(item) == last.get(item)):
+                self.batch.series[device_id, item] = group, "series"
+                self.batch.samples[device_id, item, self.readings[device_id, group].until] = number
 
     def read(self, device_id, read_at):
-        """Extend the periods in which the groups of items were read; return the groups with a new one."""
+        """Extend the periods in which the groups of items were read.
+
+        Returns the groups with a new period, and all that were read since the last time.
+        """
         self.groups[device_id] = tuple(sorted(read_at or ()))
-        started = set()
+        started, advanced = set(), set()
         for group, at in (read_at or {}).items():
             reading = self.readings.get((device_id, group))
             step = at - reading.until if reading else 0
@@ -242,12 +331,16 @@ class ValueHistory:
                     usual = step
                 self.readings[device_id, group] = reading = Reading(at, usual)
                 started.add(group)
+                advanced.add(group)
             elif step > 0:
+                advanced.add(group)
                 # One early reading, asked for by an operator, does not make the next one late.
                 reading.usual = max(step, (reading.usual or 0) // 2)
                 reading.until = at
             self.periods[device_id, group, reading.start] = reading.until, reading.usual
-        return started
+            if self.store:
+                self.batch.periods[device_id, group, reading.start] = reading.until, reading.usual
+        return started, advanced
 
     def repeat(self, device_id, started, seen, but=None):
         """Write unchanged values again in a new period: what they did in the gap before it is not known."""
@@ -264,10 +357,26 @@ class ValueHistory:
         for item, value in values.items():
             group = group_of(item, groups)
             if group not in times:
-                times[group] = seen if group is None else self.moment(device_id, part, group)
-            self.rows[device_id, item, times[group]] = value
+                times[group] = (seen, seen) if group is None else self.moment(device_id, part, group)
+            read, at = times[group]
+            self.rows[device_id, item, at] = value
+            if self.store:
+                self.hand_over(key, item, group, value, item in self.switches.get(key, ()), read, at)
+
+    def hand_over(self, key, item, group, value, switch, read, at):
+        """One changed value for the store."""
+        numbers = self.numbers.setdefault(key, {})
+        number = reading_of(value, self.kind(key, item), switch)
+        if number is not None:
+            numbers[item] = number
+            self.batch.series[key[0], item] = group or "", "series"
+            self.batch.samples[key[0], item, read] = number
+        elif numbers.pop(item, None) is None or value is not None:  # a number that is gone just has no more rows
+            self.batch.series[key[0], item] = group or "", "change"
+            self.batch.changes[key[0], item, at] = value
 
     def moment(self, device_id, part, group):
+        """When a group was read, and the time for the row, which is not before the session."""
         at = self.readings[device_id, group].until
         last = self.written.get((device_id, part, group))
         if last is not None and at <= last:
@@ -275,13 +384,13 @@ class ValueHistory:
             # the node noticed when it looked at the other values.
             other = self.readings.get((device_id, ""))
             at = max(last + 1, other.until if other else 0)
-        self.written[device_id, part, group] = at
+        self.written[device_id, part, group] = read = at
         if last is None:
             # Read before this session, for example while this node was restarting. The value holds from
             # the start of the session, and is looked up there.
             at = max(at, self.floor)
         self.session = min(self.session, max(at, self.floor))
-        return at
+        return read, at
 
     def leave(self, key, seen):
         """The device cannot be seen any more: its values are unknown right after they were last read."""
@@ -292,7 +401,10 @@ class ValueHistory:
             self.written[key + (group,)] = max(reading.until, self.written.get(key + (group,), 0)) + 1
         for item in self.last.pop(key, {}):
             group = group_of(item, self.groups.get(device_id, ()))
-            self.rows[device_id, item, seen if group is None else self.written[key + (group,)]] = None
+            at = seen if group is None else self.written[key + (group,)]
+            self.rows[device_id, item, at] = None
+            if self.store:
+                self.hand_over(key, item, group, None, False, at, at)
 
     def write(self, until):
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
