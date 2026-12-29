@@ -3,7 +3,8 @@ import asyncio
 import sqlite3
 from datetime import datetime
 
-from channel_names import KEEP
+import operation_log
+from channel_names import KEEP, ms
 from devices.base import BaseDevice
 
 
@@ -31,9 +32,13 @@ class ExperimentMapDevice(BaseDevice):
     def __init__(self):
         super().__init__(__file__)
         self.history = lambda: None
+        self.device_id = ""
 
     def bind_value_history(self, provider):
         self.history = provider
+
+    def observe(self, catalog, own_id):
+        self.device_id = own_id
 
     def monitors(self):
         return {}
@@ -65,8 +70,15 @@ class ExperimentMapDevice(BaseDevice):
                 old = [(text(one, key), moment(one, "valid_from")) for one in periods]
                 if start is None or any(since is None for _, since in old):
                     raise ValueError("開始日時を入力してください")
+                before = await asyncio.to_thread(names.listing) if remove else {}
                 await asyncio.to_thread(names.change_periods, table, [(one, since, start, end) for one, since in old],
                                         remove)
+                if remove:  # in full, whatever the request told of them, so that they can be registered again
+                    gone = [row for row in before["experiments" if table == "experiment" else "channels"]
+                            if (row[key], ms(datetime.fromisoformat(row["valid_from"]))) in
+                            [(one, ms(since)) for one, since in old]]
+                    await asyncio.to_thread(operation_log.record, "action", self.device_id or "experiment_map",
+                                            name, {"deleted": gone})
             elif name != "list":
                 raise ValueError("未対応の操作です")
             return await asyncio.to_thread(names.listing)

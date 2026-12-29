@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+import operation_log
 from channel_names import KEEP, from_assignments
 from devices.experiment_map.plugin import create_device
 from value_history import ValueHistory
@@ -142,7 +143,8 @@ def test_assignments_by_experiment_are_taken_over(tmp_path):
         [("a", 1, None, "d", "x"), ("b (E1)", 1, None, "d", "x"), ("b (E2)", 5, None, "d", "y")])
 
 
-def test_operations(history):
+def test_operations(history, tmp_path, monkeypatch):
+    monkeypatch.setenv("NODE_DB", str(tmp_path / "node.sqlite3"))
     device = create_device()
     device.bind_value_history(lambda: history)
 
@@ -158,7 +160,10 @@ def test_operations(history):
     assert operate("assign", logical_channel="a", device_id="n:a", item="x")["channels"][0]["item"] == "x"
     listed = operate("list")
     assert operate("delete_experiment", periods=listed["experiments"])["experiments"] == []
-    assert operate("delete_channels", periods=listed["channels"])["channels"] == []
+    assert operate("delete_channels", periods=[
+        {"logical_channel": "a", "valid_from": listed["channels"][0]["valid_from"]}])["channels"] == []
+    assert [entry["parameters"]["deleted"] for entry in operation_log.query()] == [
+        listed["channels"], listed["experiments"]]  # in full, though not all of it was sent
     operate("add_experiment", experiment_id="E1", valid_from="2026-01-01T00:00:00+09:00")
     for name, wrong in (("assign", {"logical_channel": "b", "device_id": "n:a", "item": "z"}),
                         ("change_channels", {"periods": []}), ("delete_channels", {}),
