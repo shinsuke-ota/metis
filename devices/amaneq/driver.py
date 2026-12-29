@@ -35,6 +35,7 @@ MZN_TEST_MODE = 0x1000
 MZN_CALIBRATION = 0x1010
 MZN_LUT_STATUS = 0x2030
 MZN_LUT_SWITCH = 0x2020
+MZN_SCALER_FIFO = 0x8100
 
 
 @contextmanager
@@ -48,7 +49,11 @@ def connect(host):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect((host, RBCP_PORT))
             sock.setblocking(False)
-            yield Board(sock)
+            board = Board(sock)
+            try:
+                yield board
+            finally:
+                board.close()
     except OSError as exc:
         if isinstance(exc, ConnectionError):
             raise
@@ -60,6 +65,28 @@ class Board:
         """接続済みのノンブロッキング UDP ソケット sock を受け取る。通常は connect を使う。"""
         self.sock = sock
         self.transaction = 0
+        self.loop = None
+        self.reply = None  # Future of the exchange in progress
+
+    def close(self):
+        """ソケットの監視をやめる。ソケット自体は閉じない。"""
+        if self.loop:
+            self.loop.remove_reader(self.sock)
+            self.loop = None
+
+    def _receive(self):
+        """Event loop callback: hand the reply to the exchange in progress, dropping late ACKs of earlier ones."""
+        try:
+            data = self.sock.recv(512)
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            if self.reply and not self.reply.done():
+                self.reply.set_exception(exc)
+            return
+        # A packet too short to carry a transaction ID is passed on, and refused by exchange.
+        if self.reply and not self.reply.done() and (len(data) < HEADER.size or data[2] == self.transaction):
+            self.reply.set_result(data)
 
     async def exchange(self, command, address, size, payload=b""):
         """RBCP 要求を１件送信し、ACK のデータ部分を bytes で返す。
@@ -68,31 +95,36 @@ class Board:
         size はバイト数。書き込み時は同じ長さの payload を渡す。
         タイムアウト、バスエラー、ACK の不一致は ConnectionError。
         """
-        loop = asyncio.get_running_loop()
+        # A scaler read takes hundreds of exchanges, so the socket stays registered with the event loop
+        # and each exchange costs one future and one timer.
+        if self.loop is None:
+            self.loop = asyncio.get_running_loop()
+            self.loop.add_reader(self.sock, self._receive)
         self.transaction = (self.transaction + 1) % 256
-        request = HEADER.pack(0xff, command, self.transaction, size, address)
         expected = (0xff, command | 0x08, self.transaction, size, address)
+        self.reply = reply = self.loop.create_future()
+        timer = self.loop.call_later(RBCP_TIMEOUT, self._time_out, reply)
         try:
-            await asyncio.wait_for(loop.sock_sendall(self.sock, request + payload), RBCP_TIMEOUT)
-            deadline = loop.time() + RBCP_TIMEOUT
-            while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise TimeoutError
-                reply = await asyncio.wait_for(loop.sock_recv(self.sock, 512), remaining)
-                if len(reply) < HEADER.size:
-                    raise ConnectionError("RBCP 応答が短すぎます")
-                fields = HEADER.unpack_from(reply)
-                if fields[2] == self.transaction:
-                    break
+            self.sock.send(HEADER.pack(0xff, command, self.transaction, size, address) + payload)
+            packet = await reply
         except TimeoutError as exc:
             raise ConnectionError(f"RBCP 0x{address:08x}: タイムアウト") from exc
-        data = reply[HEADER.size:]
-        if fields != expected or (command == 0xc0 and len(data) != size):
+        finally:
+            timer.cancel()
+            self.reply = None
+        if len(packet) < HEADER.size:
+            raise ConnectionError("RBCP 応答が短すぎます")
+        data = packet[HEADER.size:]
+        if HEADER.unpack_from(packet) != expected or (command == 0xc0 and len(data) != size):
             raise ConnectionError(f"RBCP 0x{address:08x}: 応答不一致またはバスエラー")
         if command == 0x80 and data not in (b"", payload):
             raise ConnectionError(f"RBCP 0x{address:08x}: 書き込み ACK 不一致")
         return data
+
+    @staticmethod
+    def _time_out(reply):
+        if not reply.done():
+            reply.set_exception(TimeoutError())
 
     async def read_register(self, address, width=1):
         """本体の address から width バイトを読み、リトルエンディアンの整数を返す。
@@ -119,6 +151,25 @@ class Board:
         base = BRIDGE[slot]
         await self.write_register(base, command << 24 | address << 8 | byte, 4)
         await self.write_register(base + 0x01000000, 0)
+
+    async def _read_mzn_fifo(self, slot, words):
+        """slot のスケーラー FIFO から words ワード（各 4 バイト）を読み、bytes で返す。
+
+        ブリッジは書かれた要求の 4 バイトを実行後も保持する（common-src の BctBridgePrimary.vhd）。
+        そこで要求の全体は 1 ワードに 1 回だけ書き、続く 3 バイトは変わる番地の下位だけを書く。
+        毎ワード書き直すのは、他のプログラムが途中でブリッジを使ったとき、残った要求を
+        長く実行し続けないため。
+        """
+        base = BRIDGE[slot]
+        data = bytearray()
+        for _ in range(words):
+            await self._mzn_byte(slot, MZN_SCALER_FIFO, 0x20)
+            data.append(await self.read_register(base + 0x00100000))
+            for index in range(1, 4):
+                await self.write_register(base + REGISTER_BYTE_STEP, (MZN_SCALER_FIFO + index) & 0xff)
+                await self.write_register(base + 0x01000000, 0)
+                data.append(await self.read_register(base + 0x00100000))
+        return bytes(data)
 
     async def read_mzn_register(self, slot, address, width=1):
         """HRTDC の slot（"up" または "low"）で address から width バイトを読む。
@@ -216,7 +267,8 @@ class Board:
         size = await read(0x8020)
         validate_scaler_size(size, 32)
         await self._latch(read, write, 0x8000, 0x8010, 0x8030)
-        return scaler_sample([await read(0x8100, 4) for _ in range(size)])
+        data = await self._read_mzn_fifo(slot, size)
+        return scaler_sample(unpack(f"<{size}I", data))
 
     async def gen_user_reset(self):
         """本体側のユーザーリセットを発行する。戻り値は None。通信失敗時は ConnectionError。"""
