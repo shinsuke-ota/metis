@@ -1,7 +1,7 @@
-"""Manage effective-dated assignments in the local monitor history database."""
+"""Name an experiment's channels: which recorded item each one stands for, and since when."""
 import asyncio
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 
 from devices.base import BaseDevice
 
@@ -11,7 +11,7 @@ class ExperimentMapDevice(BaseDevice):
         super().__init__(__file__)
         self.history = lambda: None
 
-    def bind_monitor_history(self, provider):
+    def bind_value_history(self, provider):
         self.history = provider
 
     def monitors(self):
@@ -23,21 +23,23 @@ class ExperimentMapDevice(BaseDevice):
             raise ValueError("このノードの設定画面で監視履歴の SQLite ファイルを指定してください")
         try:
             if name == "list":
-                return await asyncio.to_thread(history.mappings)
-            if name != "assign":
+                return await asyncio.to_thread(history.assignments)
+            if name not in ("items", "assign"):
                 raise ValueError("未対応の操作です")
             fields = []
-            for key in ("experiment_id", "logical_channel", "namespace", "source_key", "valid_from"):
+            for key in ("device_id",) if name == "items" else (
+                    "experiment_id", "logical_channel", "device_id", "item", "valid_from"):
                 value = parameters.get(key)
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{key} を入力してください")
                 fields.append(value.strip())
-            starts_at = datetime.fromisoformat(fields[-1])
-            if starts_at.tzinfo is None:
+            if name == "items":
+                return await asyncio.to_thread(history.items, *fields)
+            fields[-1] = datetime.fromisoformat(fields[-1])
+            if fields[-1].tzinfo is None:
                 raise ValueError("開始日時にはタイムゾーンが必要です")
-            fields[-1] = starts_at.astimezone(timezone.utc).isoformat(timespec="microseconds")
-            await asyncio.to_thread(history.assign_channel, *fields)
-            return await asyncio.to_thread(history.mappings)
+            await asyncio.to_thread(history.assign, *fields)
+            return await asyncio.to_thread(history.assignments)
         except sqlite3.Error as error:
             raise ConnectionError("監視履歴の SQLite を読み書きできません") from error
 

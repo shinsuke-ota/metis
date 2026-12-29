@@ -265,11 +265,6 @@ class CalculatedValuesDevice(BaseDevice):
     def monitors(self):
         return {"values": {"device_id": self.own_id, "items": self.items}}
 
-    def monitor_samples(self):
-        return [{"namespace": "calculated", "source_key": item["id"], "metric": "value", "unit": item["unit"],
-                 "value": item["value"], "acquired_at": item["at"], "time_source": "node"}
-                for item in self.items if item["value"] is not None]
-
     def status(self):
         # A missing input already shows at the device it comes from; reporting it here too would mail twice.
         return DeviceStatus.HEALTHY if self.definitions else DeviceStatus.UNDEFINED

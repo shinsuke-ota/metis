@@ -1,6 +1,9 @@
 """The history of every monitor value: taking values apart, writing changes, and a real tree of nodes."""
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timezone
+
+import pytest
 
 import value_history
 from tests.fake_devices import FakeAmaneq
@@ -63,6 +66,32 @@ def test_values_changed_in_place_before_the_flush(tmp_path):
         ("hooks/pre_start", 1000, "old"), ("list/x/v", 1000, 1), ("hooks/pre_start", 2000, "new"), ("list/x/v", 2000, 2)]
 
 
+def test_a_channel_keeps_its_name_when_the_module_is_replaced(tmp_path):
+    path = tmp_path / "h.sqlite3"
+    history = ValueHistory(path)
+
+    def moment(seconds):
+        return datetime.fromtimestamp(seconds, timezone.utc)
+
+    def channels(first, second):
+        return {"hv": {"channels": [{"channel": 1, "v": first}, {"channel": 10, "v": second}]}}
+    history.observe("n:hv", channels(100, 900), now=1)
+    history.observe("n:hv", channels(110, 910), now=5)
+    history.observe("n:hv", channels(120, 920), now=9)
+    history.flush(now=10)
+    with pytest.raises(ValueError):
+        history.assign("E1", "dc1", "n:hv", "hv/channels/2", moment(3))
+    history.assign("E1", "dc1", "n:hv", "hv/channels/1", moment(3))  # a group: must not include channel 10
+    with pytest.raises(ValueError):
+        history.assign("E1", "dc1", "n:hv", "hv/channels/10/v", moment(3))
+    history.assign("E1", "dc1", "n:hv", "hv/channels/10/v", moment(7))
+    assert rows(path, "SELECT part, at_ms, value FROM channel_log WHERE part != 'channel' ORDER BY at_ms") == [
+        ("v", 3000, 100), ("v", 5000, 110), ("", 7000, 910), ("", 9000, 920)]
+    assert [(entry["item"], entry["valid_until"]) for entry in history.assignments()["assignments"]] == [
+        ("hv/channels/1", "1970-01-01T00:00:07+00:00"), ("hv/channels/10/v", None)]
+    assert history.items("n:hv")["groups"] == ["hv", "hv/channels", "hv/channels/1", "hv/channels/10"]
+
+
 def test_unwritable_file_keeps_values_then_starts_over(tmp_path, monkeypatch):
     path = tmp_path / "h.sqlite3"
     history = ValueHistory(path)
@@ -93,7 +122,9 @@ def test_parent_records_amaneq_and_rph034_of_its_children(nodes, tmp_path):  # n
     path = tmp_path / "monitor.sqlite3"
     board = FakeAmaneq("127.0.0.31")
     try:
-        parent = nodes("P", node_id="P", monitor_db=str(path))
+        parent = nodes("P", node_id="P", monitor_db=str(path), monitor_mode="both",
+                       management_plugins={"map": "experiment_map"})
+        assert http("GET", parent.url + "/api/config")[1]["monitor_mode"] == "change"
         nodes("H", node_id="H", parent_ws=parent.ws, device_plugin="rph034")
         child = nodes("C", node_id="C", parent_ws=parent.ws, device_plugin="amaneq")
         wait_for(lambda: "C:amaneq" in parent.devices())
@@ -108,6 +139,11 @@ def test_parent_records_amaneq_and_rph034_of_its_children(nodes, tmp_path):  # n
         assert latest("C:amaneq", "amaneq/host") == "127.0.0.31"
         assert latest("H:rph034", "rph034/channels/4/label") == ""
         assert latest("H:rph034", "state") == "unknown"
+        status, body = http("POST", parent.url + "/api/devices/P:map/operations", {"operation": "assign", "parameters": {
+            "experiment_id": "E1", "logical_channel": "beam", "device_id": "C:amaneq", "item": "amaneq/channels/31",
+            "valid_from": "2026-01-01T00:00:00+09:00"}})
+        assert status == 200, body
+        assert {part for part, in rows(path, "SELECT DISTINCT part FROM channel_log")} >= {"count", "channel"}
         child.stop()
         wait_for(lambda: latest("C:amaneq", "amaneq/channels/31/count") is None, 25)
         # An operator can turn recording off again.

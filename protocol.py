@@ -173,7 +173,7 @@ def valid_catalog_entry(info):
 
 # Fields that change with every monitor update and travel in ``monitor``
 # messages instead of catalog diffs.
-VOLATILE_FIELDS = ("monitors", "samples")
+VOLATILE_FIELDS = ("monitors", "samples")  # samples: only sent by older nodes, and not used
 
 
 def catalog_metadata(catalog):

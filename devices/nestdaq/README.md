@@ -20,7 +20,7 @@
 
 ## 監視値 `nestdaq`
 
-1 秒ごとに `daq_service:<service>:<instance>:fair-mq-state` などを読み、サービスごとの状態数、各プロセスの状態・ホスト・CPU・メモリ・メッセージレート（`metrics:cpu-stat`、`metrics:ram-stat`、`metrics:num-msg`、`metrics:mb`）、ラン番号、トポロジー（5 秒ごと）を流します。`monitor_samples()` で CPU、メモリ、レート、状態番号、ラン番号を履歴にも渡します。
+1 秒ごとに `daq_service:<service>:<instance>:fair-mq-state` などを読み、サービスごとの状態数、各プロセスの状態・ホスト・CPU・メモリ・メッセージレート（`metrics:cpu-stat`、`metrics:ram-stat`、`metrics:num-msg`、`metrics:mb`）、ラン番号、トポロジー（5 秒ごと）を流します。監視履歴には、これらの監視値がすべて入ります。
 
 状態判定: Redis に届かなければ `unknown`、ERROR のプロセスがあれば `critical`、直前のラン開始・停止ジョブが失敗していれば `warning`（IP アドレスが Redis から消えたプロセスがあるときも `warning`）、それ以外は `healthy`。
 

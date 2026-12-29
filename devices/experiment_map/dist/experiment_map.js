@@ -1,138 +1,182 @@
-import { ref as a, onMounted as V, openBlock as u, createElementBlock as i, createElementVNode as l, createCommentVNode as k, withModifiers as q, createTextVNode as m, withDirectives as f, vModelText as x, Fragment as S, renderList as _, toDisplayString as n, vModelSelect as C, defineComponent as D, h as U } from "vue";
-const J = ["disabled"], M = { key: 0 }, T = ["value"], B = ["disabled"], I = {
+import { ref as o, useId as h, onMounted as O, openBlock as n, createElementBlock as u, createElementVNode as l, createCommentVNode as S, withModifiers as B, createTextVNode as r, withDirectives as m, vModelText as b, Fragment as c, renderList as k, toDisplayString as a, vModelSelect as E, unref as U, defineComponent as L, h as T } from "vue";
+const j = ["disabled"], z = { key: 0 }, F = ["list", "disabled"], J = ["id"], A = ["value"], G = ["value"], H = ["disabled"], K = {
   key: 1,
   role: "status"
-}, E = { style: { "overflow-x": "auto" } }, j = { key: 0 }, F = {
+}, P = { style: { "overflow-x": "auto" } }, Q = { key: 0 }, R = {
   __name: "Contents",
   props: { client: { type: Object, required: !0 } },
-  setup(y) {
-    const N = y, o = a({ sources: [], mappings: [] }), g = a(""), b = a(""), d = a(""), v = a(""), r = a(""), p = a(!1);
-    async function c(s, e = {}) {
-      p.value = !0, r.value = "";
+  setup(x) {
+    const I = x, s = o({ devices: [], assignments: [] }), f = o({ groups: [], items: [] }), _ = o(""), q = o(""), d = o(""), v = o(""), g = o(""), p = o(""), y = o(!1), D = h();
+    async function V(i, e = {}) {
+      y.value = !0, p.value = "";
       try {
-        o.value = await N.client.request(s, e), s === "assign" && (r.value = "対応を登録しました。");
+        return await I.client.request(i, e);
       } catch (t) {
-        r.value = t.message;
+        return p.value = t.message, null;
       } finally {
-        p.value = !1;
+        y.value = !1;
       }
     }
-    function O() {
-      const s = o.value.sources.find((e) => JSON.stringify(e) === d.value);
-      s && c("assign", {
-        experiment_id: g.value,
-        logical_channel: b.value,
-        namespace: s.namespace,
-        source_key: s.source_key,
-        valid_from: v.value ? new Date(v.value).toISOString() : (/* @__PURE__ */ new Date()).toISOString()
-      });
+    async function w() {
+      s.value = await V("list") ?? s.value;
     }
-    return V(() => c("list")), (s, e) => (u(), i("section", null, [
-      e[11] || (e[11] = l("h2", null, "実験チャンネル対応", -1)),
+    async function M() {
+      v.value = "", f.value = { groups: [], items: [] };
+      const i = d.value, e = await V("items", { device_id: i });
+      e && i === d.value && (f.value = e);
+    }
+    async function N() {
+      const i = await V("assign", {
+        experiment_id: _.value,
+        logical_channel: q.value,
+        device_id: d.value,
+        item: v.value,
+        valid_from: (g.value ? new Date(g.value) : /* @__PURE__ */ new Date()).toISOString()
+      });
+      i && (s.value = i, p.value = "対応を登録しました。");
+    }
+    const C = (i) => i ? new Date(i).toLocaleString() : "—";
+    return O(w), (i, e) => (n(), u("section", null, [
+      e[12] || (e[12] = l("h2", null, "実験チャンネル対応", -1)),
+      e[13] || (e[13] = l("p", null, "実験での呼び名が、いつからどの値を指すかを登録します。", -1)),
       l("button", {
         type: "button",
-        disabled: p.value,
-        onClick: e[0] || (e[0] = (t) => c("list"))
-      }, "測定元と対応を更新", 8, J),
-      o.value.sources.length ? k("", !0) : (u(), i("p", M, "履歴 DB に測定元が登録されると選択できます。")),
+        disabled: y.value,
+        onClick: w
+      }, "機器と対応を更新", 8, j),
+      s.value.devices.length ? S("", !0) : (n(), u("p", z, "監視履歴に値が保存されると、機器を選べます。")),
       l("form", {
         style: { display: "flex", "flex-wrap": "wrap", gap: ".6rem", "align-items": "center", "margin-block": "1rem" },
-        onSubmit: q(O, ["prevent"])
+        onSubmit: B(N, ["prevent"])
       }, [
         l("label", null, [
-          e[5] || (e[5] = m("実験 ID ", -1)),
-          f(l("input", {
-            "onUpdate:modelValue": e[1] || (e[1] = (t) => g.value = t),
+          e[5] || (e[5] = r("実験 ID ", -1)),
+          m(l("input", {
+            "onUpdate:modelValue": e[0] || (e[0] = (t) => _.value = t),
             required: ""
           }, null, 512), [
             [
-              x,
-              g.value,
+              b,
+              _.value,
               void 0,
               { trim: !0 }
             ]
           ])
         ]),
         l("label", null, [
-          e[6] || (e[6] = m("論理チャンネル ", -1)),
-          f(l("input", {
-            "onUpdate:modelValue": e[2] || (e[2] = (t) => b.value = t),
+          e[6] || (e[6] = r("論理チャンネル ", -1)),
+          m(l("input", {
+            "onUpdate:modelValue": e[1] || (e[1] = (t) => q.value = t),
             required: ""
           }, null, 512), [
             [
-              x,
-              b.value,
+              b,
+              q.value,
               void 0,
               { trim: !0 }
             ]
           ])
         ]),
         l("label", null, [
-          e[8] || (e[8] = m("測定元 ", -1)),
-          f(l("select", {
-            "onUpdate:modelValue": e[3] || (e[3] = (t) => d.value = t),
-            required: ""
+          e[8] || (e[8] = r("機器 ", -1)),
+          m(l("select", {
+            "onUpdate:modelValue": e[2] || (e[2] = (t) => d.value = t),
+            required: "",
+            onChange: M
           }, [
             e[7] || (e[7] = l("option", {
               value: "",
               disabled: ""
             }, "選択", -1)),
-            (u(!0), i(S, null, _(o.value.sources, (t) => (u(), i("option", {
-              key: JSON.stringify(t),
-              value: JSON.stringify(t)
-            }, n(t.namespace) + " / " + n(t.source_key), 9, T))), 128))
-          ], 512), [
-            [C, d.value]
+            (n(!0), u(c, null, k(s.value.devices, (t) => (n(), u("option", { key: t }, a(t), 1))), 128))
+          ], 544), [
+            [E, d.value]
           ])
         ]),
         l("label", null, [
-          e[9] || (e[9] = m("開始日時（現地時刻、空欄は現在） ", -1)),
-          f(l("input", {
-            "onUpdate:modelValue": e[4] || (e[4] = (t) => v.value = t),
+          e[9] || (e[9] = r("項目 ", -1)),
+          m(l("input", {
+            "onUpdate:modelValue": e[3] || (e[3] = (t) => v.value = t),
+            list: U(D),
+            disabled: !d.value,
+            size: "45",
+            autocomplete: "off",
+            placeholder: "文字を入れると候補が絞られます",
+            required: ""
+          }, null, 8, F), [
+            [
+              b,
+              v.value,
+              void 0,
+              { trim: !0 }
+            ]
+          ])
+        ]),
+        l("datalist", { id: U(D) }, [
+          (n(!0), u(c, null, k(f.value.groups, (t) => (n(), u("option", {
+            key: t,
+            value: t
+          }, "まとめて", 8, A))), 128)),
+          (n(!0), u(c, null, k(f.value.items, (t) => (n(), u("option", {
+            key: t,
+            value: t
+          }, null, 8, G))), 128))
+        ], 8, J),
+        l("label", null, [
+          e[10] || (e[10] = r("開始日時（現地時刻、空欄は現在） ", -1)),
+          m(l("input", {
+            "onUpdate:modelValue": e[4] || (e[4] = (t) => g.value = t),
             type: "datetime-local"
           }, null, 512), [
-            [x, v.value]
+            [b, g.value]
           ])
         ]),
         l("button", {
-          disabled: p.value || d.value === ""
-        }, "登録", 8, B)
+          disabled: y.value || !d.value || !v.value
+        }, "登録", 8, H)
       ], 32),
-      r.value ? (u(), i("p", I, n(r.value), 1)) : k("", !0),
-      l("div", E, [
-        o.value.mappings.length ? (u(), i("table", j, [
-          e[10] || (e[10] = l("thead", null, [
+      e[14] || (e[14] = l("p", null, [
+        r("「まとめて」の項目を選ぶと、その下の値をすべて指します（例："),
+        l("code", null, "amaneq/channels/35"),
+        r(" はレートとカウント）。")
+      ], -1)),
+      p.value ? (n(), u("p", K, a(p.value), 1)) : S("", !0),
+      l("div", P, [
+        s.value.assignments.length ? (n(), u("table", Q, [
+          e[11] || (e[11] = l("thead", null, [
             l("tr", null, [
               l("th", null, "実験"),
               l("th", null, "論理チャンネル"),
-              l("th", null, "測定元"),
-              l("th", null, "開始 (UTC)"),
-              l("th", null, "終了 (UTC)")
+              l("th", null, "機器"),
+              l("th", null, "項目"),
+              l("th", null, "開始"),
+              l("th", null, "終了")
             ])
           ], -1)),
           l("tbody", null, [
-            (u(!0), i(S, null, _(o.value.mappings, (t) => (u(), i("tr", {
+            (n(!0), u(c, null, k(s.value.assignments, (t) => (n(), u("tr", {
               key: JSON.stringify([t.experiment_id, t.logical_channel, t.valid_from])
             }, [
-              l("td", null, n(t.experiment_id), 1),
-              l("td", null, n(t.logical_channel), 1),
-              l("td", null, n(t.namespace) + " / " + n(t.source_key), 1),
-              l("td", null, n(t.valid_from), 1),
-              l("td", null, n(t.valid_until ?? "—"), 1)
+              l("td", null, a(t.experiment_id), 1),
+              l("td", null, a(t.logical_channel), 1),
+              l("td", null, a(t.device_id), 1),
+              l("td", null, a(t.item), 1),
+              l("td", null, a(C(t.valid_from)), 1),
+              l("td", null, a(C(t.valid_until)), 1)
             ]))), 128))
           ])
-        ])) : k("", !0)
+        ])) : S("", !0)
       ])
     ]));
   }
 };
-function $(y) {
-  return D({
+function X(x) {
+  return L({
     setup() {
-      return () => U(F, { client: y });
+      return () => T(R, { client: x });
     }
   });
 }
 export {
-  $ as mount
+  X as mount
 };

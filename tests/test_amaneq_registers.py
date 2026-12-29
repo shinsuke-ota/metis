@@ -112,7 +112,7 @@ def test_plugin_operations_and_monitor(board, monkeypatch):
     assert set(monitor["xadc"]) == {"base", "up"}
     assert monitor["tdc_register_specs"]["bypass"]["address"] == 0x2050
     assert [bit["name"] for bit in monitor["tdc_register_specs"]["bypass"]["bits"]] == ["tdc_delay", "pairing"]
-    assert {sample["metric"] for sample in device.monitor_samples()} == {"temperature", "vccint", "vccaux"}
+    assert set(monitor["xadc"]["up"]) >= {"temperature"}
     result = asyncio.run(device.operate("write_tdc_register", {"name": "bypass", "value": 2}))
     assert result["tdc_registers"]["bypass"] == {"up": 2}
     result = asyncio.run(device.operate("read_tdc_registers", {}))

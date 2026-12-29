@@ -25,7 +25,6 @@ from redis.exceptions import RedisError
 import operation_log
 from devices.base import BaseDevice, DeviceStatus
 from devices.programs import allowed_dirs, check_command, parse_command
-from monitor_history import join_source_key
 from . import model, snapshots
 
 LOG = logging.getLogger("metis.nestdaq")
@@ -962,27 +961,6 @@ class NestDAQDevice(BaseDevice):
             "job": dict(self.job) if self.job else None, "events": list(self.events)[:20],
             "commands": list(model.COMMANDS), "endpoint_fields": list(model.ENDPOINT_FIELDS),
         }}
-
-    def monitor_samples(self):
-        if not self.online:
-            return []
-        at = self.polled_at or utc_now()
-        samples = []
-        if self.run_info["run_number"] is not None:
-            samples.append({"namespace": "nestdaq", "source_key": "run_info", "metric": "run_number",
-                            "unit": "", "value": self.run_info["run_number"], "acquired_at": at})
-        for (service, instance), item in self.instances.items():
-            source = join_source_key(service, instance)
-            if item["state"] in model.STATES:
-                samples.append({"namespace": "nestdaq", "source_key": source, "metric": "state_id",
-                                "unit": "", "value": model.STATES.index(item["state"]), "acquired_at": at})
-            metrics = self.metrics.get(instance, {})
-            for metric, unit in (("cpu", "%"), ("ram", "MiB"), ("msg_in", "1/s"), ("msg_out", "1/s"),
-                                 ("mb_in", "MB/s"), ("mb_out", "MB/s")):
-                if isinstance(metrics.get(metric), float):
-                    samples.append({"namespace": "nestdaq", "source_key": source, "metric": metric,
-                                    "unit": unit, "value": metrics[metric], "acquired_at": at})
-        return samples
 
     def status(self):
         if not self.online:

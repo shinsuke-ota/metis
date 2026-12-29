@@ -57,7 +57,7 @@ API は `read_tdc_registers {}` と `write_tdc_register {"name": "bypass", "valu
 ## FPGA の温度と電源電圧
 
 Diagnostics タブに、本体 FPGA の温度・VCCINT・VCCAUX と、HR-TDC メザニン FPGA の温度、XADC の警報を表示します。
-hul-common-lib の `read_xadc`、amaneq-soft の `read_mzn_xadc` と同じ読み方で、10 秒ごとに読み、監視値の履歴（amaneq / fpga）にも残します。
+hul-common-lib の `read_xadc`、amaneq-soft の `read_mzn_xadc` と同じ読み方で、10 秒ごとに読み、監視履歴（`amaneq/xadc/...`）にも残します。
 
 ## Heartbeat frame の ON/OFF
 
