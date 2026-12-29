@@ -198,48 +198,9 @@ rate('TDC:tdc1', 3) + rate('TDC:tdc1', 5)
 
 ## 監視履歴
 
-`/setup` の「監視履歴」に SQLite ファイルを指定したノードは、自分と配下のノードの**すべての機器のすべての監視値**を保存します。親ノードだけに指定すれば足ります。空欄（初期値）では保存しません。プラグインや項目の選択はなく、新しいプラグインの値もそのまま入ります。
+`/setup` の「監視履歴」に保存先を指定したノードは、自分と配下のノードの**すべての機器のすべての監視値**を保存します。親ノードだけに指定すれば足ります。空欄（初期値）では保存しません。プラグインや項目の選択はなく、新しいプラグインの値もそのまま入ります。
 
-- 値は変わったときだけ書きます。行がない間は、前の値のままです。
-- 項目が消えたとき（機器やノードとの通信が切れたときなど）は `NULL` を書きます。
-- 時刻は、機器につながっているノードのプラグインが値を読み取った時刻です。途中のノードと親は書き換えません。ノードの時計がずれていると記録もずれるので、NTP などで合わせてください。5 秒以上のずれはログに出し、`/api/states` の `topology.clock_offsets` に秒数を出します。
-- 値を読めていた期間は `read_period` に、いっしょに読む項目のまとまり（`read_group`。AMANEQ なら `amaneq/channels` と `amaneq/xadc` など、空文字はほかのすべて）ごとに残ります。行がない間に「同じ値だった」のか「読めていなかった」のかは、これで区別します。読み取りがいつもの間隔の 3 倍（最短 10 秒）を超えて途切れると期間を分け、再開したときに値をすべて書き直します。
-- 読み取り時刻を送らない古い版の子ノードの値は、親が受け取った時刻になり、`read_period` は残りません。
-- 保存するノードが記録していた期間は `value_session` に残ります。期間の外（ノードの停止中など）の値は分かりません。書き込みは５秒ごとです。
-- 設定値や状態も、監視値に出ているものは入ります。AMANEQ のマスクと TDC レジスタは、METIS から読むか書くかしたときの値です。
-- 「保存のしかた」を「一定周期ごと」にすると、その周期ごとに見た値だけを保存します。保存量を減らしたいときに使います。
-- 保存しない項目もあります。AMANEQ のスケーラーで「監視履歴に保存するチャンネル」を OFF にしたもの、NestDAQ の `polled_at`、計算値の `text` と `at`（値と時刻の繰り返し）です。
-- 古い値は自動では消えません。保存量の目安は、毎秒読む AMANEQ 64 ch 1 台で 1 日約 0.25 GB です（模擬の値での計測）。
-- 子ノードとの通信が切れている間の値は、親の履歴には入りません。
-- パスワードなどの秘密の値は `***` に置き換えます。
-
-項目名は監視値の構造をそのままつないだもので、一覧の要素は番号や名前で表します。
-
-```sql
--- 保存されている項目
-SELECT device_id, item FROM value_series ORDER BY 1, 2;
--- AMANEQ の ch 35 のレート
-SELECT at, value FROM value_log
-WHERE device_id = 'daq1:amaneq' AND item = 'amaneq/channels/35/rate' ORDER BY at_ms;
--- ある時刻の、すべての項目の値（:t は UNIX 時刻のミリ秒）
-SELECT device_id, item, value FROM value_series JOIN value_history h USING (series)
-WHERE at_ms = (SELECT max(at_ms) FROM value_history WHERE series = h.series
-               AND at_ms BETWEEN (SELECT started_ms FROM value_session
-                                  WHERE :t BETWEEN started_ms AND until_ms) AND :t);
-```
-
-```sql
--- 読めていた期間（interval_ms は読み取りの間隔）
-SELECT read_group, from_ms, until_ms, interval_ms FROM read_period WHERE device_id = 'daq1:amaneq' ORDER BY 1, 2;
-```
-
-`at` は UTC です。値と単位は機器が返したままです（iseg なら `.../Status.voltageMeasure/value` と `.../unit`）。
-
-以前の版が書いた `monitor_history` 表は、ファイルに残りますが、もう書き足しません。
-
-### 新しい保存先（試験用）
-
-`/setup` の「新しい保存先」に、PostgreSQL の接続先か別の SQLite ファイルを指定すると、同じ値を新しい形の表にも書きます。どちらでも表と列は同じです。グラフ、チャンネルの呼び名、実験は、まだ「SQLite ファイル」のほうを読みます。
+保存先は、SQLite ファイルのパスか、PostgreSQL + TimescaleDB の接続先です。どちらでも表と列は同じです。
 
 | 表 | 中身 | 残す期間 |
 |---|---|---|
@@ -248,31 +209,72 @@ SELECT read_group, from_ms, until_ms, interval_ms FROM read_period WHERE device_
 | `sample_1m` | 1 分ごとの平均、最小、最大、読んだ回数 | ずっと |
 | `change` | 状態、文字列、設定値など。変わったときに 1 行。`number` も `text` も空なら、消えた | ずっと |
 | `read_period` | 読めていた期間 | ずっと |
+| `experiment`、`channel_map` | 実験とチャンネルの対応 | ずっと |
 
-時刻はすべて UNIX 時刻のミリ秒です。機器名と項目名で引くときは、ビュー `sample_log`、`minute_log`、`change_log` を使います。どの項目を `sample` に入れるかはプラグインが `history_kinds()` で決めます。決めていなければ、数値は `sample`、ほかは `change` に入ります。
+- どの項目を `sample` に入れるかはプラグインが `history_kinds()` で決めます。決めていなければ、数値は `sample`、ほかは `change` に入ります。
+- 時刻は UNIX 時刻のミリ秒で、機器につながっているノードのプラグインが値を読み取った時刻です。途中のノードと親は書き換えません。ノードの時計がずれていると記録もずれるので、NTP などで合わせてください。5 秒以上のずれはログに出し、`/api/states` の `topology.clock_offsets` に秒数を出します。
+- 値は、次の行までか、読めなくなるまで続きます。読めていた期間は `read_period` に、いっしょに読む項目のまとまり（`read_group`。AMANEQ なら `amaneq/channels` と `amaneq/xadc` など、空文字はほかのすべて）ごとに残ります。`change` に行がない間に「同じ値だった」のか「読めていなかった」のかは、これで区別します。読み取りがいつもの間隔の 3 倍（最短 10 秒）を超えて途切れると期間を分け、再開したときに値をすべて書き直します。
+- 読み取り時刻を送らない古い版の子ノードの値は、数値も変わったときだけ `change` に書きます。時刻は親が受け取った時刻です。
+- 設定値や状態も、監視値に出ているものは入ります。AMANEQ のマスクと TDC レジスタは、METIS から読むか書くかしたときの値です。
+- 「保存のしかた」を「一定周期ごと」にすると、その周期ごとに見た値だけを保存します。保存量を減らしたいときに使います。
+- 保存しない項目もあります。AMANEQ のスケーラーで「監視履歴に保存するチャンネル」を OFF にしたもの、NestDAQ の `polled_at`、計算値の `text` と `at`（値と時刻の繰り返し）です。
+- 子ノードとの通信が切れている間の値は、親の履歴には入りません。
+- パスワードなどの秘密の値は `***` に置き換えます。
 
-PostgreSQL には TimescaleDB の Community 版が必要です。表は METIS が作り、圧縮、1 分値、31 日を過ぎた値の削除は TimescaleDB が行います。
+項目名は監視値の構造をそのままつないだもので、一覧の要素は番号や名前で表します。値と単位は機器が返したままです（iseg なら `.../Status.voltageMeasure/value` と `.../unit`）。機器名と項目名で引くときは、次のビューを使います。
+
+| ビュー | 中身 |
+|---|---|
+| `value_log` | すべての値。数値は `number`、文字列は `text`。`at` は読める形の時刻（SQLite では UTC） |
+| `sample_log`、`minute_log`、`change_log` | 表 `sample`、`sample_1m`、`change` を 1 つずつ |
+
+```sql
+-- 保存されている項目
+SELECT device_id, item, kind FROM series ORDER BY 1, 2;
+-- AMANEQ の ch 35 のレート
+SELECT at, number FROM value_log
+WHERE device_id = 'daq1:amaneq' AND item = 'amaneq/channels/35/rate' ORDER BY at_ms;
+-- 同じものの 1 分値（31 日より前も残る）
+SELECT at_ms, mean, low, high FROM minute_log
+WHERE device_id = 'daq1:amaneq' AND item = 'amaneq/channels/35/rate' ORDER BY at_ms;
+-- 読めていた期間（interval_ms は読み取りの間隔）
+SELECT read_group, from_ms, until_ms, interval_ms FROM read_period WHERE device_id = 'daq1:amaneq' ORDER BY 1, 2;
+```
+
+データベースに書けない間も監視は続き、値はノードのデータベースと同じ場所の `….waiting-….sqlite3` に溜まります。書けるようになると、古い順に書きます。ファイルは保存先ごとに別なので、保存先を変えると、前の保存先の残りは、元の保存先に戻すまで書かれません。4 GB を超えると古いものから捨てます。状態は `/setup` と `/api/states` の `history`（`waiting` は書かれていないまとまりの数、`error` は書けない理由）で分かります。
+
+### SQLite ファイルに保存する
+
+- METIS を動かす計算機のディスクに置いてください。NFS などのネットワーク上のディスクには置けません。ほかの計算機から読むときは PostgreSQL を使ってください。
+- 動作中は `-wal` と `-shm` の付いたファイルが並びます。書いたばかりの値が入っているので、消さないでください。METIS を終了すると消えます。
+- 動作中にコピーするときは、`cp` ではなく `sqlite3 monitor.sqlite3 ".backup コピー先"` を使います。
+
+### PostgreSQL に保存する
+
+TimescaleDB の Community 版が必要です。表は METIS が作り、圧縮、1 分値、31 日を過ぎた値の削除は TimescaleDB が行います。
 
 ```bash
 sudo -u postgres createuser metis            # METIS を動かす OS の利用者と同じ名前にする
 sudo -u postgres createdb -O metis metis
 sudo -u postgres psql metis -c 'CREATE EXTENSION timescaledb'
-pip install -r requirements.txt              # psycopg が増えています
+pip install -r requirements.txt
 ```
 
 同じ計算機の PostgreSQL なら、保存先は `postgresql:///metis` です。パスワードが要る場合は、保存先には書かず `~/.pgpass` に書きます。
 
-データベースに書けない間も監視は続き、値はノードのデータベースと同じ場所の `….waiting-….sqlite3` に溜まります。書けるようになると、古い順に書きます。ファイルは保存先ごとに別なので、保存先を変えると、前の保存先の残りは、元の保存先に戻すまで書かれません。4 GB を超えると古いものから捨てます。状態は `/api/states` の `history_store`（`waiting` は書かれていないまとまりの数、`error` は書けない理由）で分かります。
+### 前の履歴を取り込む
 
-```sql
--- AMANEQ の ch 35 のレート、最近の 10 行
-SELECT at_ms, value FROM sample_log
-WHERE device_id = 'daq1:amaneq' AND item = 'amaneq/channels/35/rate' ORDER BY at_ms DESC LIMIT 10;
-```
+保存先を変えるときに「取り込む履歴」へ前の SQLite ファイルを指定すると、中身を新しい保存先へ写します。監視を続けながら少しずつ進み、途中でノードを止めても続きから再開します。進み具合は `/setup` に出ます。元のファイルは変えません。実験とチャンネルの対応は、新しい保存先にまだ 1 つもないときだけ写します。PostgreSQL から SQLite へは取り込めません。
+
+以前の版が書いた SQLite ファイル（`value_series` と `value_history` の表）を保存先にしたまま版を上げると、同じファイルの中で新しい表へ写します。設定は要りません。前の表はファイルに残ります。
+
+以前の版は数値も変わったときだけ書いていて、いつ読んだかの記録がありません。そのため取り込んだ数値は `sample` ではなく `change` に入り、1 分値はありません。`value_log`、グラフ、チャンネルの呼び名からは、ほかの値と同じように引けます。
+
+以前のビュー `value_log` と `channel_log` の列 `value` は、`number` と `text` に分かれました。
 
 ### 実験とチャンネルの対応
 
-管理プラグイン `experiment_map` で、次の２つを別々に登録します。監視履歴のファイルを指定したノードに追加してください。
+管理プラグイン `experiment_map` で、次の２つを別々に登録します。監視履歴を保存するノードに追加してください。
 
 - **実験**：実験 ID と、その期間。登録すると、続いている実験はその開始で終わります。並行する実験があるときは「続いている実験を、この開始で終える」を外します。
 - **チャンネル対応**：呼び名が、いつからどの項目を指すか。実験が変わっても、配線が同じなら登録し直す必要はありません。モジュールを替えたときは、同じ呼び名に新しい項目を登録すると、前の対応はその時刻で終わります。`amaneq/channels/35` のような途中までの名前を選ぶと、その下の値をすべて指します。
@@ -281,9 +283,12 @@ WHERE device_id = 'daq1:amaneq' AND item = 'amaneq/channels/35/rate' ORDER BY at
 
 ```sql
 -- 呼び名で値を引く。part はまとまりの中の項目名
-SELECT at, part, value FROM channel_log WHERE logical_channel = 'beam' ORDER BY at_ms;
+SELECT at, part, number, text FROM channel_log WHERE logical_channel = 'beam' ORDER BY at_ms;
 -- ある実験の期間だけ
-SELECT at, part, value FROM experiment_log
+SELECT at, part, number, text FROM experiment_log
+WHERE experiment_id = 'E001' AND logical_channel = 'beam' ORDER BY at_ms;
+-- その 1 分値
+SELECT at, part, mean, low, high FROM experiment_minute_log
 WHERE experiment_id = 'E001' AND logical_channel = 'beam' ORDER BY at_ms;
 ```
 

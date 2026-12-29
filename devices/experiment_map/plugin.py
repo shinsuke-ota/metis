@@ -1,10 +1,10 @@
 """Name channels and experiments: which recorded item a name stands for since when, and when an experiment ran."""
 import asyncio
-import sqlite3
 from datetime import datetime
 
 from channel_names import KEEP
 from devices.base import BaseDevice
+from history_store import DatabaseError
 
 
 def text(parameters, key):
@@ -41,7 +41,7 @@ class ExperimentMapDevice(BaseDevice):
     async def operate(self, name, parameters):
         history = self.history()
         if history is None:
-            raise ValueError("このノードの設定画面で監視履歴の SQLite ファイルを指定してください")
+            raise ValueError("このノードの設定画面で監視履歴の保存先を指定してください")
         names = history.names
         try:
             if name == "items":
@@ -67,8 +67,8 @@ class ExperimentMapDevice(BaseDevice):
             elif name != "list":
                 raise ValueError("未対応の操作です")
             return await asyncio.to_thread(names.listing)
-        except sqlite3.Error as error:
-            raise ConnectionError("監視履歴の SQLite を読み書きできません") from error
+        except DatabaseError as error:
+            raise ConnectionError("監視履歴のデータベースを読み書きできません") from error
 
 
 def create_device():

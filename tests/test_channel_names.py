@@ -8,7 +8,7 @@ import pytest
 
 from channel_names import KEEP, from_assignments
 from devices.experiment_map.plugin import create_device
-from value_history import ValueHistory
+from tests.histories import open_history
 
 
 def moment(seconds):
@@ -22,10 +22,17 @@ def rows(path, sql):
 
 @pytest.fixture
 def history(tmp_path):
-    history = ValueHistory(tmp_path / "h.sqlite3")
+    history = open_history(tmp_path / "h.sqlite3")
+    history.path = tmp_path / "h.sqlite3"
     for at in range(10, 100, 10):
         history.observe("n:a", {"x": at, "y": -at}, now=at)
     history.flush(now=100)
+    return history
+
+
+def reopened(path):
+    history = open_history(path)
+    history.flush()
     return history
 
 
@@ -40,7 +47,7 @@ def test_an_experiment_changes_and_the_cabling_stays(history):
     names.add_experiment("E1", moment(35))
     names.add_experiment("E2", moment(65))
     assert experiments(history) == [("E1", 35, 65), ("E2", 65, None)]
-    log = "SELECT at_ms / 1000, value FROM experiment_log WHERE logical_channel = 'beam' AND experiment_id = '{}' ORDER BY 1"
+    log = "SELECT at_ms / 1000, number FROM experiment_log WHERE logical_channel = 'beam' AND experiment_id = '{}' ORDER BY 1"
     # The value a channel already had is shown at the moment the experiment began.
     assert rows(history.path, log.format("E1")) == [(35, 30), (40, 40), (50, 50), (60, 60)]
     assert rows(history.path, log.format("E2")) == [(65, 60), (70, 70), (80, 80), (90, 90)]
@@ -89,7 +96,7 @@ def test_changing_many_channels_together(history):
     before = dict(names.channels)
     with pytest.raises(ValueError):  # one that cannot change keeps all as they are
         names.change_periods("channel_map", [("a", moment(20), moment(30), KEEP), ("c", moment(60), moment(20), KEEP)])
-    assert names.channels == before == ValueHistory(history.path).names.channels
+    assert names.channels == before == reopened(history.path).names.channels
 
 
 def test_assignments_by_experiment_are_taken_over(tmp_path):
@@ -99,12 +106,12 @@ def test_assignments_by_experiment_are_taken_over(tmp_path):
                 item TEXT, from_ms INTEGER, until_ms INTEGER);
             CREATE VIEW channel_log AS SELECT * FROM channel_assignment;
             INSERT INTO channel_assignment VALUES ('Akeno', 'PMT-0', 'n:a', 'x', 50000, NULL);""")
-    names = ValueHistory(path).names
+    names = reopened(path).names
     assert names.channels == {"PMT-0": [(50, None, "n:a", "x")]}
     assert names.listing()["experiments"] == [
         {"experiment_id": "Akeno", "valid_from": "1970-01-01T00:00:50+00:00", "valid_until": None}]
     names.change_periods("channel_map", [("PMT-0", moment(50), moment(20), KEEP)])
-    assert ValueHistory(path).names.channels == {"PMT-0": [(20, None, "n:a", "x")]}  # only once
+    assert reopened(path).names.channels == {"PMT-0": [(20, None, "n:a", "x")]}  # only once
     assert from_assignments([("E1", "a", "d", "x", 1, 5), ("E2", "a", "d", "x", 5, None),  # copied for each experiment
                              ("E1", "b", "d", "x", 1, None), ("E2", "b", "d", "y", 5, None)]) == (
         [("E1", 1, None), ("E2", 5, None)],

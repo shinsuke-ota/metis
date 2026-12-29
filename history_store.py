@@ -7,6 +7,10 @@ Both have the same tables, with times in ms since the epoch:
   sample_1m    mean, lowest and highest value and number of readings per minute, kept
   change       values that are written when they change (kind "change"); both columns NULL: gone
   read_period  when each group of items was being read
+  experiment, channel_map   names, see channel_names.py
+  history_import            how far older files have been taken over, see history_import.py
+
+A value holds until the next row of its item in either table, or until its group is no longer read.
 
 value_history.py decides what is written and hands it over in batches. What cannot be written waits
 in a file next to the node's own database and is written, oldest first, when the database is back.
@@ -15,7 +19,8 @@ import json
 import logging
 import sqlite3
 import zlib
-from contextlib import closing
+from contextlib import closing, contextmanager
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from time import monotonic, time
@@ -27,12 +32,64 @@ KEEP_DAYS = 31
 LOOK_BACK = 3 * DAY  # how far TimescaleDB looks for changes when it sums up minutes by itself
 WAITING_MAX = 4_000_000_000  # bytes of the waiting file; 10 AMANEQ need about 0.1 GB per hour
 PATIENCE = 4  # seconds one flush may spend on what has been waiting
-VIEWS = """
-CREATE VIEW sample_log AS SELECT device_id, item, at_ms, value FROM sample JOIN series USING (series);
-CREATE VIEW minute_log AS SELECT device_id, item, at_ms, mean, low, high, reads
-    FROM sample_1m JOIN series USING (series);
-CREATE VIEW change_log AS SELECT device_id, item, at_ms, number, text FROM change JOIN series USING (series);
-"""
+BOTH = """(SELECT e.experiment_id, m.logical_channel, m.device_id, m.item,
+        CASE WHEN m.from_ms > e.from_ms THEN m.from_ms ELSE e.from_ms END AS from_ms,
+        CASE WHEN m.until_ms IS NULL OR e.until_ms < m.until_ms THEN e.until_ms ELSE m.until_ms END AS until_ms
+    FROM experiment e JOIN channel_map m ON (e.until_ms IS NULL OR m.from_ms < e.until_ms)
+        AND (m.until_ms IS NULL OR e.from_ms < m.until_ms))"""
+# part is the rest of the item's name when the channel stands for a group of items ("" otherwise).
+NAMED = """SELECT {columns}, substr(s.item, length(a.item) + 2) AS part, {values}, s.device_id, s.item
+    FROM {periods} a JOIN series s ON s.device_id = a.device_id
+        AND (s.item = a.item OR substr(s.item, 1, length(a.item) + 1) = a.item || '/')
+    JOIN {table} h ON h.series = s.series AND (a.until_ms IS NULL OR h.at_ms < a.until_ms) AND h.at_ms >= {start}"""
+# The value a channel already had when a period began is shown at that moment. Numbers do not need that:
+# the next reading has a row. Before a group had periods of its own, its items were read with all others.
+HAD = """coalesce((SELECT max(at_ms) FROM change WHERE series = s.series AND at_ms <= a.from_ms AND at_ms >=
+            (SELECT max(from_ms) FROM read_period p WHERE p.device_id = s.device_id
+                AND a.from_ms BETWEEN p.from_ms AND p.until_ms AND p.read_group = CASE WHEN EXISTS (
+                    SELECT 1 FROM read_period q WHERE q.device_id = s.device_id AND q.read_group = s.read_group
+                        AND q.from_ms <= a.from_ms) THEN s.read_group ELSE '' END)), a.from_ms)"""
+
+
+def views(at, minutes):
+    """{name: SELECT} for both databases. at: a moment in ms as a readable time; minutes: the table of the means."""
+    def readable(moment):
+        return f"{moment} AS at_ms, {at.format(moment)} AS at"
+    found = {
+        "sample_log": "SELECT device_id, item, at_ms, value FROM sample JOIN series USING (series)",
+        "minute_log": f"SELECT device_id, item, at_ms, mean, low, high, reads FROM {minutes} m JOIN series USING (series)",
+        "change_log": "SELECT device_id, item, at_ms, number, text FROM change JOIN series USING (series)",
+        "value_log": f"""SELECT device_id, item, {readable("h.at_ms")}, value AS number, CAST(NULL AS text) AS text
+            FROM sample h JOIN series USING (series)
+            UNION ALL SELECT device_id, item, {readable("h.at_ms")}, number, text FROM change h JOIN series USING (series)"""}
+    for name, columns, periods in (("channel", "a.logical_channel", "channel_map"),
+                                   ("experiment", "a.experiment_id, a.logical_channel", BOTH)):
+        def named(table, values, start="a.from_ms"):
+            return NAMED.format(columns=columns, periods=periods, table=table, values=values, start=start)
+        since = "CASE WHEN h.at_ms > a.from_ms THEN h.at_ms ELSE a.from_ms END"
+        found[f"{name}_log"] = " UNION ALL ".join((
+            named("sample", readable("h.at_ms") + ", h.value AS number, CAST(NULL AS text) AS text"),
+            named("change", readable(since) + ", h.number, h.text", HAD)))
+        found[f"{name}_minute_log"] = named(minutes, readable("h.at_ms") + ", h.mean, h.low, h.high, h.reads")
+    return found
+
+
+class DatabaseError(Exception):
+    """The history cannot be read or changed now."""
+
+
+class Run:
+    """Statements of one connection, written with ? in both databases."""
+
+    def __init__(self, db, mark="?"):
+        self.db, self.mark = db, mark
+
+    def __call__(self, sql, parameters=()):
+        cursor = self.db.execute(sql.replace("?", self.mark), parameters)
+        return cursor.fetchall() if cursor.description else []
+
+    def many(self, sql, rows):
+        self.db.cursor().executemany(sql.replace("?", self.mark), rows)
 
 
 def is_postgres(target):
@@ -51,6 +108,13 @@ def check_target(target):
         raise ValueError("保存先は postgresql://… か、SQLite ファイルのパスで指定してください")
 
 
+@lru_cache(maxsize=2**17)
+def group_of(item, groups):
+    """The group an item is read with: the longest name it is or is below. "" has all the others."""
+    return max((group for group in groups if not group or item == group or item.startswith(group + "/")),
+               key=len, default=None)
+
+
 class Batch:
     """What is written together."""
 
@@ -59,20 +123,24 @@ class Batch:
         self.samples = {}  # (device, item, at) -> number
         self.changes = {}  # (device, item, at) -> number, text or None
         self.periods = {}  # (device, group, from) -> (until, interval)
+        self.minutes = {}  # (device, item, at) -> (mean, low, high, reads); only from other files
+        self.until = None  # what was seen up to this time, in ms, is written once this batch is
 
     def __bool__(self):
-        return bool(self.samples or self.changes or self.periods)
+        return bool(self.samples or self.changes or self.periods or self.minutes)
 
     def pack(self):
         return zlib.compress(json.dumps([[[*key, *(value if isinstance(value, (tuple, list)) else (value,))]
                                           for key, value in part.items()]
-                                         for part in (self.series, self.samples, self.changes, self.periods)],
+                                         for part in (self.series, self.samples, self.changes, self.periods)]
+                                        + [self.until],
                                         separators=(",", ":")).encode(), 1)
 
     @classmethod
     def unpack(cls, data):
         batch = cls()
-        series, samples, changes, periods = json.loads(zlib.decompress(data))
+        series, samples, changes, periods, *until = json.loads(zlib.decompress(data))
+        batch.until = until[0] if until else None
         batch.series = {(row[0], row[1]): (row[2], row[3]) for row in series}
         batch.samples = {tuple(row[:3]): row[3] for row in samples}
         batch.changes = {tuple(row[:3]): row[3] for row in changes}
@@ -109,7 +177,16 @@ CREATE TABLE IF NOT EXISTS read_period (
     device_id TEXT NOT NULL, read_group TEXT NOT NULL, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL,
     interval_ms INTEGER, PRIMARY KEY (device_id, read_group, from_ms)
 ) WITHOUT ROWID;
-""" + VIEWS.replace("CREATE VIEW", "CREATE VIEW IF NOT EXISTS")
+CREATE TABLE IF NOT EXISTS experiment (
+    experiment_id TEXT NOT NULL, from_ms INTEGER NOT NULL, until_ms INTEGER, PRIMARY KEY (experiment_id, from_ms)
+);
+CREATE TABLE IF NOT EXISTS channel_map (
+    logical_channel TEXT NOT NULL, from_ms INTEGER NOT NULL, until_ms INTEGER, device_id TEXT NOT NULL,
+    item TEXT NOT NULL, PRIMARY KEY (logical_channel, from_ms)
+);
+CREATE TABLE IF NOT EXISTS history_import (source TEXT PRIMARY KEY, position TEXT NOT NULL, finished INTEGER NOT NULL);
+""" + "".join(f"DROP VIEW IF EXISTS {name}; CREATE VIEW {name} AS {select};\n" for name, select in views(
+        "strftime('%Y-%m-%dT%H:%M:%fZ', ({}) / 1000.0, 'unixepoch')", "sample_1m").items())
     MINUTES = """INSERT OR {} INTO sample_1m (series, at_ms, mean, low, high, reads)
         SELECT series, at_ms / 60000 * 60000, avg(value), min(value), max(value), count(*) FROM sample"""
 
@@ -119,6 +196,15 @@ CREATE TABLE IF NOT EXISTS read_period (
         self.known = {}  # (device, item) -> (series, group, kind)
         self.touched = set()  # (series, minute) to be summed up
         self.tidied = 0
+        self.made = False  # whether the tables are known to be there
+
+    @contextmanager
+    def session(self, write=False):
+        """A connection of its own, which does not wait for the writer; with write, one transaction."""
+        with closing(sqlite3.connect(self.path, timeout=5, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield Run(db)
+            db.execute("COMMIT")
 
     def open(self):
         if self.db is not None:
@@ -127,7 +213,7 @@ CREATE TABLE IF NOT EXISTS read_period (
         try:
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("PRAGMA synchronous = NORMAL")
-            db.executescript(self.SCHEMA)
+            db.executescript("BEGIN IMMEDIATE;" + self.SCHEMA + "COMMIT;")
             with db:  # minutes that were not finished when the node stopped
                 for series, last in db.execute("""SELECT series, (SELECT max(at_ms) FROM sample_1m m
                         WHERE m.series = s.series) FROM series s""").fetchall():
@@ -136,7 +222,7 @@ CREATE TABLE IF NOT EXISTS read_period (
         except BaseException:
             db.close()
             raise
-        self.db = db
+        self.db, self.made = db, True
 
     def close(self):
         db, self.db, self.known = self.db, None, {}
@@ -158,7 +244,7 @@ CREATE TABLE IF NOT EXISTS read_period (
         self.known[key] = known
         return known[0]
 
-    def write(self, batch):
+    def write(self, batch, sum_up=True):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             numbers = {key: self.number(key, *place) for key, place in batch.series.items()}
@@ -171,7 +257,12 @@ CREATE TABLE IF NOT EXISTS read_period (
                 ON CONFLICT (device_id, read_group, from_ms) DO UPDATE SET
                 until_ms = max(until_ms, excluded.until_ms), interval_ms = excluded.interval_ms""",
                 [(*period, *reached) for period, reached in batch.periods.items()])
+            self.db.executemany("INSERT OR IGNORE INTO sample_1m VALUES (?, ?, ?, ?, ?, ?)", [
+                (numbers[device, item], at, *values) for (device, item, at), values in batch.minutes.items()])
         self.touched.update((series, at // MINUTE * MINUTE) for series, at, _ in samples)
+
+    def sum_up(self, start, end):
+        """Minutes of written samples are summed up by tidy()."""
 
     def tidy(self, now_ms):
         """Sum up finished minutes, and once an hour remove what is older than KEEP_DAYS."""
@@ -224,7 +315,22 @@ SELECT add_continuous_aggregate_policy('sample_1m', start_offset => {LOOK_BACK}:
     schedule_interval => interval '5 minutes', if_not_exists => true);
 ALTER MATERIALIZED VIEW sample_1m SET (timescaledb.compress = true);
 SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => true);
-""" + VIEWS.replace("CREATE VIEW", "CREATE OR REPLACE VIEW")
+CREATE TABLE IF NOT EXISTS sample_1m_imported (
+    series integer NOT NULL, at_ms bigint NOT NULL, mean double precision NOT NULL, low double precision NOT NULL,
+    high double precision NOT NULL, reads bigint NOT NULL, PRIMARY KEY (series, at_ms)
+);
+CREATE OR REPLACE VIEW all_minutes AS SELECT series, at_ms, mean, low, high, reads FROM sample_1m
+    UNION ALL SELECT series, at_ms, mean, low, high, reads FROM sample_1m_imported;
+CREATE TABLE IF NOT EXISTS experiment (
+    experiment_id text NOT NULL, from_ms bigint NOT NULL, until_ms bigint, PRIMARY KEY (experiment_id, from_ms)
+);
+CREATE TABLE IF NOT EXISTS channel_map (
+    logical_channel text NOT NULL, from_ms bigint NOT NULL, until_ms bigint, device_id text NOT NULL,
+    item text NOT NULL, PRIMARY KEY (logical_channel, from_ms)
+);
+CREATE TABLE IF NOT EXISTS history_import (source text PRIMARY KEY, position text NOT NULL, finished integer NOT NULL);
+""" + "".join(f"CREATE OR REPLACE VIEW {name} AS {select};\n" for name, select in views(
+        "to_timestamp(({}) / 1000.0)", "all_minutes").items())
 
     def __init__(self, target):
         import psycopg  # only nodes that write to PostgreSQL need it
@@ -234,25 +340,34 @@ SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => t
         self.target = target
         self.db = None
         self.known = {}
+        self.made = False
+
+    def connect(self, **more):
+        # Without a limit a lost machine would hold the connection for hours.
+        return self.psycopg.connect(self.target, connect_timeout=3, keepalives_idle=10, keepalives_interval=5,
+                                    keepalives_count=3, tcp_user_timeout=20_000,
+                                    options="-c statement_timeout=60000 -c client_min_messages=warning", **more)
+
+    @contextmanager
+    def session(self, write=False):
+        with closing(self.connect()) as db, db.transaction():
+            yield Run(db, "%s")
 
     def open(self):
         if self.db is not None and not self.db.closed:
             return
         self.known = {}
-        # Without a limit a lost machine would hold the connection for hours.
-        db = self.psycopg.connect(self.target, autocommit=True, connect_timeout=3, keepalives_idle=10,
-                                  keepalives_interval=5, keepalives_count=3, tcp_user_timeout=20_000,
-                                  options="-c statement_timeout=60000 -c client_min_messages=warning")
+        db = self.connect(autocommit=True)
         try:
-            # The last statements of the schema make the views, so with these it is complete.
-            if db.execute("SELECT to_regclass('change_log')").fetchone()[0] is None:
+            # The last statement of the schema makes this view, so with it the schema is complete.
+            if db.execute("SELECT to_regclass('experiment_minute_log')").fetchone()[0] is None:
                 for statement in self.SCHEMA.split(";\n"):
                     if statement.strip():
                         db.execute(statement)
         except BaseException:
             db.close()
             raise
-        self.db = db
+        self.db, self.made = db, True
 
     def close(self):
         db, self.db, self.known = self.db, None, {}
@@ -275,7 +390,8 @@ SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => t
                 self.known[device, item] = number, *new[device, item]
         return self.known
 
-    def write(self, batch):
+    def write(self, batch, sum_up=True):
+        """sum_up: False when the caller will sum up old minutes itself, after many batches."""
         batch = without_nul(batch)
         with self.db.transaction():
             known = self.numbers(batch.series)
@@ -283,6 +399,7 @@ SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => t
             changes = [(known[device, item][0], at, *number_and_text(value))
                        for (device, item, at), value in batch.changes.items()]
             periods = [(*period, *reached) for period, reached in batch.periods.items()]
+            minutes = [(known[device, item][0], at, *values) for (device, item, at), values in batch.minutes.items()]
             for rows, statement in (
                     (samples, """INSERT INTO sample SELECT * FROM unnest(%s::int[], %s::bigint[], %s::float8[])
                         ON CONFLICT DO NOTHING"""),
@@ -291,10 +408,13 @@ SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => t
                     (periods, """INSERT INTO read_period
                         SELECT * FROM unnest(%s::text[], %s::text[], %s::bigint[], %s::bigint[], %s::bigint[])
                         ON CONFLICT (device_id, read_group, from_ms) DO UPDATE SET interval_ms = excluded.interval_ms,
-                            until_ms = greatest(read_period.until_ms, excluded.until_ms)""")):
+                            until_ms = greatest(read_period.until_ms, excluded.until_ms)"""),
+                    (minutes, """INSERT INTO sample_1m_imported SELECT * FROM unnest(%s::int[], %s::bigint[],
+                        %s::float8[], %s::float8[], %s::float8[], %s::bigint[]) ON CONFLICT DO NOTHING""")):
                 if rows:
                     self.db.execute(statement, [list(column) for column in zip(*rows)])
-        self.sum_up_late({at // MINUTE * MINUTE for _, at, _ in samples})
+        if sum_up:
+            self.sum_up_late({at // MINUTE * MINUTE for _, at, _ in samples})
 
     def sum_up_late(self, minutes):
         """Sum up minutes that TimescaleDB no longer looks at, after a long time without the database.
@@ -308,7 +428,10 @@ SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => t
             start = end = late.pop(0)
             while late and late[0] == end + MINUTE:
                 end = late.pop(0)
-            self.db.execute("CALL refresh_continuous_aggregate('sample_1m', %s::bigint, %s::bigint)", (start, end + MINUTE))
+            self.sum_up(start, end + MINUTE)
+
+    def sum_up(self, start, end):
+        self.db.execute("CALL refresh_continuous_aggregate('sample_1m', %s::bigint, %s::bigint)", (start, end))
 
     def tidy(self, now_ms):
         pass
@@ -319,7 +442,7 @@ def without_nul(batch):
     def clean(value):
         return value.replace("\x00", "") if isinstance(value, str) else value
     cleaned = Batch()
-    for name in ("series", "samples", "changes", "periods"):
+    for name in ("series", "samples", "changes", "periods", "minutes"):
         setattr(cleaned, name, {tuple(map(clean, key)): tuple(map(clean, value)) if isinstance(value, tuple)
                                 else clean(value) for key, value in getattr(batch, name).items()})
     return cleaned
@@ -384,6 +507,7 @@ class HistoryStore:
         self.left = len(self.waiting)
         self.error = ""
         self.written = None  # when the database last took something
+        self.until = None  # what was seen before this time, in ms, is in the database
         self.tidied = 0
         self.lock = Lock()
 
@@ -391,6 +515,17 @@ class HistoryStore:
         """Raise if the database cannot be used now."""
         with self.lock:
             self.database.open()
+
+    @contextmanager
+    def session(self, write=False):
+        """run(sql, parameters) for reading, or for changing something other than values. See Run."""
+        try:
+            if not self.database.made:
+                self.check()
+            with self.database.session(write) as run:
+                yield run
+        except self.database.errors as error:
+            raise DatabaseError(str(error).strip() or type(error).__name__) from error
 
     def add(self, batch):
         if batch:
@@ -445,6 +580,7 @@ class HistoryStore:
         except self.database.refused as error:
             LOG.exception("%s refused values; they are dropped", self.target)
             self.error = str(error)
+            self.until = batch.until or self.until
             return True
         except self.database.errors as error:
             if not self.error:
@@ -459,6 +595,7 @@ class HistoryStore:
         if self.error:
             LOG.warning("Writing the monitor history to %s works again", self.target)
         self.error, self.written = "", int(time() * 1000)
+        self.until = batch.until or self.until
         return True
 
     def close(self):

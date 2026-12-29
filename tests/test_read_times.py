@@ -11,8 +11,8 @@ import websockets
 import protocol
 from devices.base import BaseDevice
 from node import Node
+from tests.histories import VALUES, open_history
 from tests.test_tree import nodes, wait_for  # noqa: F401
-from value_history import ValueHistory
 
 
 def query(path, sql, *parameters):
@@ -20,13 +20,18 @@ def query(path, sql, *parameters):
         return db.execute(sql, parameters).fetchall()
 
 
-LOG = "SELECT item, at_ms, value FROM value_log ORDER BY at_ms, item"
+LOG = f"SELECT item, at_ms, value FROM ({VALUES}) ORDER BY at_ms, item"
+KINDS = {"hv": "change"}
 PERIODS = "SELECT read_group, from_ms, until_ms FROM read_period ORDER BY read_group, from_ms"
 
 
 @pytest.fixture
 def history(tmp_path):
-    return ValueHistory(tmp_path / "h.sqlite3")
+    history = open_history(tmp_path / "h.sqlite3")
+    history.path = tmp_path / "h.sqlite3"
+    observe = history.observe
+    history.observe = lambda *values, **more: observe(*values, **{"kinds": KINDS, **more})
+    return history
 
 
 def hv(volts, online=True):
@@ -40,7 +45,6 @@ def test_rows_have_the_time_of_the_reading_and_unchanged_values_extend_the_perio
     history.flush(now=6)
     assert query(history.path, LOG) == [("hv/v", 1000, 100), ("hv/online", 1020, 1), ("hv/v", 4000, 101)]
     assert query(history.path, PERIODS) == [("", 1020, 5020), ("hv/v", 1000, 5000)]
-    assert query(history.path, "SELECT * FROM value_session") == [(1000, 6000)]
 
 
 def test_not_read_is_not_the_same_as_unchanged(history):
@@ -49,7 +53,7 @@ def test_not_read_is_not_the_same_as_unchanged(history):
     history.flush(now=70)
     assert query(history.path, PERIODS)[2:] == [("hv/v", 1000, 10000), ("hv/v", 60000, 70000)]
     assert [row for row in query(history.path, LOG) if row[0] == "hv/v"] == [("hv/v", 1000, 100), ("hv/v", 60000, 100)]
-    assert history.past("n:d", ["hv/v"], 0, 80) == [(1, 10.001, {"hv/v": 100}), (60, 70, {"hv/v": 100})]
+    assert history.past("n:d", ["hv/v"], 0, 80) == [(1, 10.001, {"hv/v": 100}), (60, 70.001, {"hv/v": 100})]
     assert history.past("n:d", ["hv/v"], 30, 65) == [(60, 65, {"hv/v": 100})]
 
 
@@ -125,18 +129,16 @@ def test_values_read_before_the_session_are_found(history):
     history.flush(now=2)
     history.observe("n:c", hv(7), now=9, read_at={"": 500})  # seen later still
     history.flush(now=10)
-    assert query(history.path, "SELECT * FROM value_session") == [(500, 10_000)]
     assert history.past("n:b", ["hv/v"], 0, 10)[0][2] == {"hv/v": 5}
 
 
 def test_unchanged_values_are_found_after_a_quick_restart(history):
     history.observe("n:d", hv(1), now=100, read_at={"": 100_000})
     history.flush(now=130)
-    again = ValueHistory(history.path)
+    again = open_history(history.path)
     for second in range(135, 400, 5):  # the first reading is from before the restart
-        again.observe("n:d", hv(1), now=second, read_at={"": max(100, (second // 60) * 60) * 1000})
+        again.observe("n:d", hv(1), now=second, read_at={"": max(100, (second // 60) * 60) * 1000}, kinds=KINDS)
     again.flush(now=400)
-    assert query(history.path, "SELECT * FROM value_session") == [(100_000, 130_000), (130_001, 400_000)]
     assert again.past("n:d", ["hv/v"], 200, 390) == [(200, 390, {"hv/v": 1})]
 
 
@@ -188,7 +190,7 @@ def test_times_pass_two_nodes_unchanged(nodes, tmp_path, mode):  # noqa: F811
                                           read_at={"": start + 6000}))
             await asyncio.sleep(7)
     asyncio.run(child())
-    rows = query(path, "SELECT at_ms - ?, value FROM value_log WHERE device_id='C:dev' AND item='hv/v' ORDER BY at_ms", start)
+    rows = query(path, "SELECT at_ms - ?, value FROM ("+VALUES+") WHERE device_id='C:dev' AND item='hv/v' ORDER BY at_ms", start)
     assert rows[0][0] % 1000 == 0 and rows[0][1] == 1
     assert (6000, 2) in rows
     (since, until), = query(path, "SELECT from_ms - ?, until_ms - ? FROM read_period WHERE device_id='C:dev'", start, start)
@@ -207,9 +209,10 @@ def test_older_child_and_older_parent(nodes, tmp_path):  # noqa: F811
             await asyncio.sleep(7)
     before = time.time() * 1000
     asyncio.run(old_child())
-    (at, value), = query(path, "SELECT at_ms, value FROM value_log WHERE device_id='C:dev' AND item='hv/v' AND value NOT NULL")
+    (at, value), = query(path, "SELECT at_ms, value FROM ("+VALUES+") WHERE device_id='C:dev' AND item='hv/v' AND value NOT NULL")
     assert value == 1 and before <= at <= before + 5000
-    assert not query(path, "SELECT * FROM read_period WHERE device_id='C:dev'")
+    (since, until), = query(path, "SELECT from_ms, until_ms FROM read_period WHERE device_id='C:dev'")
+    assert since == at and until > since  # as far as the parent can tell
 
     async def parent(features):
         got = []

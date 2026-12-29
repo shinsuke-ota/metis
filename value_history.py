@@ -1,17 +1,15 @@
-"""Every monitor value of every device this node can see, kept in the monitor history file.
+"""Every monitor value of every device this node can see, for the monitor history.
 
 Nothing is chosen by plugin or by item: whatever a device puts in monitors() is taken apart into
-items ("amaneq/channels/35/rate") and an item is written when its value changes. NULL marks the
-moment an item disappeared, for example because its device was disconnected. An item without a new
-row kept its value, as long as the device was being read: read_period holds those periods, for each
-group of items that are read together. Times are those of the reading, given by the node that has the
-device, and are not changed on the way. Values of older nodes come without: those get the time they
-arrived, and value_session, the periods in which this node was recording, has to do for them.
+items ("amaneq/channels/35/rate"). A plugin can say what kind an item is (BaseDevice.history_kinds):
+"series" has a row for every reading, "change" one whenever the value changes, and "off" none.
+Without that, numbers are series and the rest is written when it changes. An item that disappeared,
+for example because its device was disconnected, has a row with nothing in it. history_store.py has
+the tables and writes them.
 
-A plugin can say what kind an item is (BaseDevice.history_kinds): "off" keeps it out of the history.
-With a HistoryStore the values also go to its tables, where every reading of a number has a row of its
-own (kind "series") and other values one per change. The tables here are to go once graphs and
-channel names read those.
+Times are those of the reading, given by the node that has the device, and are not changed on the way.
+read_period says when each group of items that are read together was being read. Older nodes send no
+times: what comes from those is written when it changes, with the time it arrived.
 
 Names for the items, which stay the same when a module is replaced, are in channel_names.py.
 
@@ -20,40 +18,19 @@ observe() is called on the event loop and only queues; flush() does the work in 
 import json
 import logging
 import math
-import sqlite3
-from contextlib import closing
-from functools import lru_cache
 from threading import Lock
 from time import time
 
 from channel_names import ChannelNames
-from history_store import Batch
+from history_import import Importer
+from history_store import Batch, group_of
 from operation_log import redact
 
 LOG = logging.getLogger(__name__)
-MAX_WAITING = 200_000  # rows kept while the file cannot be written
 SHORTEST_GAP = 10_000  # ms without a reading before a period ends, or three times the usual interval
 UNKNOWN_GAP = 180_000  # the same while the usual interval is not known yet; AMANEQ may be read once a minute
 SAME = object()  # observed again without a change
 IDENTITIES = (("id",), ("device_id",), ("channel",), ("instance",), ("service",), ("name",), ("line", "address"))
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS value_series (
-    series INTEGER PRIMARY KEY, device_id TEXT NOT NULL, item TEXT NOT NULL, UNIQUE (device_id, item)
-);
-CREATE TABLE IF NOT EXISTS value_history (
-    series INTEGER NOT NULL REFERENCES value_series, at_ms INTEGER NOT NULL, value,
-    PRIMARY KEY (series, at_ms)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS value_session (started_ms INTEGER PRIMARY KEY, until_ms INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS read_period (
-    device_id TEXT NOT NULL, read_group TEXT NOT NULL, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL,
-    interval_ms INTEGER,
-    PRIMARY KEY (device_id, read_group, from_ms)
-) WITHOUT ROWID;
-CREATE VIEW IF NOT EXISTS value_log AS
-    SELECT device_id, item, at_ms, strftime('%Y-%m-%dT%H:%M:%fZ', at_ms / 1000.0, 'unixepoch') AS at, value
-    FROM value_history JOIN value_series USING (series);
-"""
 
 
 def list_names(entries):
@@ -120,13 +97,6 @@ def snapshot(values):
     return values
 
 
-@lru_cache(maxsize=2**17)
-def group_of(item, groups):
-    """The group an item is read with: the longest name it is or is below. "" has all the others."""
-    return max((group for group in groups if not group or item == group or item.startswith(group + "/")),
-               key=len, default=None)
-
-
 def kind_of(item, kinds):
     """What a plugin says about an item: "series", "change", "off" or None.
 
@@ -170,9 +140,11 @@ class Reading:
 
 
 class ValueHistory:
-    def __init__(self, path, store=None):
-        self.path = path
-        self.store = store  # a HistoryStore that gets the values as well
+    def __init__(self, store, older=""):
+        """store: a HistoryStore; older: an SQLite file whose history is to be taken over into it."""
+        self.store = store
+        self.names = ChannelNames(store)
+        self.importer = Importer(store, self.names, older)
         self.batch = Batch()
         self.kinds = {}  # (device, part) -> {path: kind} as its plugin gave them
         self.known_kinds = {}  # device -> ({path: kind}, {item: kind} looked up already)
@@ -181,22 +153,17 @@ class ValueHistory:
         self.queued = {}  # (device, part) -> what was last handed over
         self.waiting = []  # observations not yet taken apart
         self.last = {}  # (device, part) -> {item: value} as last written
-        self.rows = {}  # (device, item, at) -> value, not yet written
-        self.series = {}
         self.times = {}  # (device, part) -> read_at last handed over
-        self.groups = {}  # device -> its groups of items, when its node gave the times
+        self.untimed = set()  # devices whose node does not say when it read them
+        self.groups = {}  # device -> its groups of items
         self.readings = {}  # (device, group) -> Reading
         self.written = {}  # (device, part, group) -> time of the last row
-        self.periods = {}  # (device, group, from) -> (until, interval), not yet written
-        self.session = None
-        self.saved_session = None  # its start as it is in the file
-        self.floor = 0  # the earliest it may start, in ms
-        self.until = None  # how far the file goes, in ms
         self.lock = Lock()
-        with closing(sqlite3.connect(path)) as db, db:
-            db.executescript(SCHEMA)
-            self.until = db.execute("SELECT max(until_ms) FROM value_session").fetchone()[0]
-        self.names = ChannelNames(path)
+
+    @property
+    def until(self):
+        """How far the database goes, in ms, or None."""
+        return self.store.until
 
     def observe(self, device_id, values, part="monitors", now=None, read_at=None, kinds=None):
         """values: a dict, or None when the device can no longer be seen.
@@ -206,17 +173,20 @@ class ValueHistory:
         """
         key = device_id, part
         kinds = kinds or {}
+        seen = int((time() if now is None else now) * 1000)
+        timed = bool(read_at)
+        read_at = read_at or {"": seen}
         if values is None:
             if self.queued.pop(key, None) is None:
                 return
         elif key in self.queued and self.queued[key] == values and self.kinds.get(key, {}) == kinds:
-            if not read_at or part != "monitors" or self.times.get(key) == read_at:
+            if part != "monitors" or self.times.get(key) == read_at:
                 return
             values = SAME
         else:
             values = self.queued[key] = snapshot(values)
         self.times[key], self.kinds[key] = read_at, kinds
-        self.waiting.append((key, values, int((time() if now is None else now) * 1000), read_at, kinds))
+        self.waiting.append((key, values, seen, read_at, timed, kinds))
 
     def observe_catalog(self, catalog, now=None):
         """All devices as they are now, which also shows the ones that have gone."""
@@ -231,63 +201,59 @@ class ValueHistory:
             if device_id not in seen:
                 self.observe(device_id, None, part, now)
 
-    def flush(self, now=None):
-        """Write what has changed. Blocking: run it in a thread."""
+    def flush(self, now=None, closing=False):
+        """Write what has been seen. Blocking, possibly for seconds: run it in a thread."""
         with self.lock:
             now_ms = int((time() if now is None else now) * 1000)
             waiting, self.waiting = self.waiting, []
-            for key, values, seen, read_at, kinds in waiting:
-                if self.session is None:
-                    self.session = seen
-                    self.floor = max(seen - UNKNOWN_GAP, 0 if self.until is None else min(self.until + 1, seen))
-                switches = set()
-                try:
-                    current = {} if values is None or values is SAME else flatten(redact(values), switches=switches)
-                except Exception:  # one odd plugin must not stop the others from being recorded
-                    LOG.exception("Could not take the values of %s apart", key[0])
-                    continue
-                if values is None:
-                    self.leave(key, seen)
-                    continue
-                started, advanced = self.read(key[0], read_at)
-                renewed = False  # whether items may have become another kind
-                before = self.last.get(key, {})
-                if key[1] == "monitors" and values is not SAME:
-                    renewed = self.known_kinds.get(key[0], (None,))[0] != kinds
-                    if renewed:
-                        self.known_kinds[key[0]] = kinds, {}
-                        self.numbers.pop(key, None)
-                    current = {item: value for item, value in current.items() if self.kind(key, item) != "off"}
-                if started:
-                    self.repeat(key[0], started, seen, but=None if values is SAME else key[1])
-                if self.store:
-                    self.read_again(key[0], advanced, current if values is not SAME and key[1] == "monitors" else {})
-                if values is SAME:
-                    continue
-                groups = self.groups[key[0]]
-                changed = {item: value for item, value in current.items()
-                           if before.get(item) != value
-                           or value is not None and (renewed or group_of(item, groups) in started)}
-                changed.update(dict.fromkeys(before.keys() - current.keys()))
-                self.switches[key] = switches
-                self.put(key, changed, seen)
-                self.last[key] = {item: value for item, value in current.items() if value is not None}
-            if self.store:
-                self.store.add(self.batch)
-                self.batch = Batch()
-            if self.session is None:
-                return
-            try:
-                self.write(max(now_ms, self.session))
-            except sqlite3.Error:
-                LOG.exception("Could not save monitor values to %s", self.path)
-                self.series = {}  # some may have been rolled back
-                if len(self.rows) > MAX_WAITING:
-                    # Start over with all values once writing works again; the gap shows in value_session.
-                    LOG.error("Dropping %d unsaved monitor values", len(self.rows))
-                    self.rows, self.last, self.queued, self.session, self.saved_session = {}, {}, {}, None, None
-                    self.times, self.groups, self.readings, self.written, self.periods = {}, {}, {}, {}, {}
-                    self.numbers = {}
+            for observation in waiting:
+                self.take(*observation)
+            self.batch.until = now_ms
+            self.store.add(self.batch)
+            self.batch = Batch()
+            self.store.flush()
+            if not closing and not self.store.error and not self.store.left:
+                self.importer.go_on()
+                self.names.load()
+
+    def take(self, key, values, seen, read_at, timed, kinds):
+        """One observation, taken apart into rows."""
+        switches = set()
+        try:
+            current = {} if values is None or values is SAME else flatten(redact(values), switches=switches)
+        except Exception:  # one odd plugin must not stop the others from being recorded
+            LOG.exception("Could not take the values of %s apart", key[0])
+            return
+        if values is None:
+            self.leave(key)
+            return
+        (self.untimed.discard if timed else self.untimed.add)(key[0])
+        started, advanced = self.read(key[0], read_at)
+        renewed = False  # whether items may have become another kind
+        before = self.last.get(key, {})
+        if key[1] == "monitors" and values is not SAME:
+            renewed = self.known_kinds.get(key[0], (None,))[0] != kinds
+            if renewed:
+                self.known_kinds[key[0]] = kinds, {}
+                self.numbers.pop(key, None)
+            current = {item: value for item, value in current.items() if self.kind(key, item) != "off"}
+        if started:
+            self.repeat(key[0], started, but=None if values is SAME else key[1])
+        self.read_again(key[0], advanced, current if values is not SAME and key[1] == "monitors" else {})
+        if values is SAME:
+            return
+        groups = self.groups[key[0]]
+        changed = {item: value for item, value in current.items()
+                   if before.get(item) != value
+                   or value is not None and (renewed or group_of(item, groups) in started)}
+        changed.update(dict.fromkeys(before.keys() - current.keys()))
+        self.switches[key] = switches
+        self.put(key, changed)
+        self.last[key] = {item: value for item, value in current.items() if value is not None}
+
+    def close(self):
+        self.flush(closing=True)
+        self.store.close()
 
     def kind(self, key, item):
         """What the plugin says about an item; None when it says nothing."""
@@ -316,9 +282,9 @@ class ValueHistory:
 
         Returns the groups with a new period, and all that were read since the last time.
         """
-        self.groups[device_id] = tuple(sorted(read_at or ()))
+        self.groups[device_id] = tuple(sorted(read_at))
         started, advanced = set(), set()
-        for group, at in (read_at or {}).items():
+        for group, at in read_at.items():
             reading = self.readings.get((device_id, group))
             step = at - reading.until if reading else 0
             if reading is None or reading.closed or abs(step) > longest_wait(reading.usual):
@@ -337,46 +303,42 @@ class ValueHistory:
                 # One early reading, asked for by an operator, does not make the next one late.
                 reading.usual = max(step, (reading.usual or 0) // 2)
                 reading.until = at
-            self.periods[device_id, group, reading.start] = reading.until, reading.usual
-            if self.store:
-                self.batch.periods[device_id, group, reading.start] = reading.until, reading.usual
+            self.batch.periods[device_id, group, reading.start] = reading.until, reading.usual
         return started, advanced
 
-    def repeat(self, device_id, started, seen, but=None):
+    def repeat(self, device_id, started, but=None):
         """Write unchanged values again in a new period: what they did in the gap before it is not known."""
         for part in ("monitors", "state"):
             if part != but:
                 self.put((device_id, part), {
                     item: value for item, value in self.last.get((device_id, part), {}).items()
-                    if group_of(item, self.groups[device_id]) in started}, seen)
+                    if group_of(item, self.groups[device_id]) in started})
 
-    def put(self, key, values, seen):
+    def put(self, key, values):
         """Queue rows, each at the time its item was read."""
         device_id, part = key
         groups, times = self.groups.get(device_id, ()), {}
         for item, value in values.items():
             group = group_of(item, groups)
             if group not in times:
-                times[group] = (seen, seen) if group is None else self.moment(device_id, part, group)
-            read, at = times[group]
-            self.rows[device_id, item, at] = value
-            if self.store:
-                self.hand_over(key, item, group, value, item in self.switches.get(key, ()), read, at)
+                times[group] = self.moment(device_id, part, group)
+            self.row(key, item, group, value, times[group])
 
-    def hand_over(self, key, item, group, value, switch, read, at):
-        """One changed value for the store."""
+    def row(self, key, item, group, value, at):
         numbers = self.numbers.setdefault(key, {})
-        number = reading_of(value, self.kind(key, item), switch)
+        number = None if key[0] in self.untimed else \
+            reading_of(value, self.kind(key, item), item in self.switches.get(key, ()))
         if number is not None:
             numbers[item] = number
-            self.batch.series[key[0], item] = group or "", "series"
-            self.batch.samples[key[0], item, read] = number
-        elif numbers.pop(item, None) is None or value is not None:  # a number that is gone just has no more rows
-            self.batch.series[key[0], item] = group or "", "change"
+            self.batch.series[key[0], item] = group, "series"
+            self.batch.samples[key[0], item, at] = number
+        else:  # a series only gets this row when it is gone, and stays one
+            was_number = numbers.pop(item, None) is not None and value is None
+            self.batch.series[key[0], item] = group, "series" if was_number else "change"
             self.batch.changes[key[0], item, at] = value
 
     def moment(self, device_id, part, group):
-        """When a group was read, and the time for the row, which is not before the session."""
+        """The time for rows of a group: when it was read."""
         at = self.readings[device_id, group].until
         last = self.written.get((device_id, part, group))
         if last is not None and at <= last:
@@ -384,15 +346,10 @@ class ValueHistory:
             # the node noticed when it looked at the other values.
             other = self.readings.get((device_id, ""))
             at = max(last + 1, other.until if other else 0)
-        self.written[device_id, part, group] = read = at
-        if last is None:
-            # Read before this session, for example while this node was restarting. The value holds from
-            # the start of the session, and is looked up there.
-            at = max(at, self.floor)
-        self.session = min(self.session, max(at, self.floor))
-        return read, at
+        self.written[device_id, part, group] = at
+        return at
 
-    def leave(self, key, seen):
+    def leave(self, key):
         """The device cannot be seen any more: its values are unknown right after they were last read."""
         device_id, part = key
         for group in self.groups.get(device_id, ()):
@@ -401,31 +358,7 @@ class ValueHistory:
             self.written[key + (group,)] = max(reading.until, self.written.get(key + (group,), 0)) + 1
         for item in self.last.pop(key, {}):
             group = group_of(item, self.groups.get(device_id, ()))
-            at = seen if group is None else self.written[key + (group,)]
-            self.rows[device_id, item, at] = None
-            if self.store:
-                self.hand_over(key, item, group, None, False, at, at)
-
-    def write(self, until):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            for device_id, item, _ in self.rows:
-                if (device_id, item) not in self.series:
-                    db.execute("INSERT OR IGNORE INTO value_series (device_id, item) VALUES (?, ?)", (device_id, item))
-                    self.series[device_id, item] = db.execute(
-                        "SELECT series FROM value_series WHERE device_id = ? AND item = ?", (device_id, item)).fetchone()[0]
-            db.executemany("INSERT OR REPLACE INTO value_history (series, at_ms, value) VALUES (?, ?, ?)",
-                           sorted(((self.series[device_id, item], at, value)
-                                   for (device_id, item, at), value in self.rows.items()), key=lambda row: row[:2]))
-            db.executemany("""INSERT INTO read_period VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT (device_id, read_group, from_ms) DO UPDATE SET
-                until_ms = max(until_ms, excluded.until_ms), interval_ms = excluded.interval_ms""",
-                [(*period, *reached) for period, reached in self.periods.items()])
-            if self.saved_session is not None and self.saved_session != self.session:
-                db.execute("DELETE FROM value_session WHERE started_ms = ?", (self.saved_session,))
-            db.execute("""INSERT INTO value_session (started_ms, until_ms) VALUES (?, ?)
-                ON CONFLICT (started_ms) DO UPDATE SET until_ms = excluded.until_ms""", (self.session, until))
-        self.rows, self.periods, self.until, self.saved_session = {}, {}, until, self.session
+            self.row(key, item, group, None, self.written[key + (group,)])
 
     # ----- the past of single values -----
 
@@ -435,53 +368,70 @@ class ValueHistory:
         Times without a record are left out, and so is everything when none of the items is known.
         """
         start, end = round(start * 1000), round(end * 1000)
-        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+        events = []  # (when, item, value or None)
+        with self.store.session() as run:
             names = {}
             for item in items:
-                names.update(db.execute("""SELECT series, item FROM value_series
-                    WHERE device_id = ? AND (item = ? OR (item > ? AND item < ?))""",
-                    (device_id, item, item + "/", item + "0")))
-            sessions = db.execute("""SELECT started_ms, until_ms FROM value_session
-                WHERE started_ms < ? AND until_ms > ? ORDER BY started_ms""", (end, start)).fetchall() if names else []
-            unread = self.unread(db, device_id, end) if sessions else {}
-            found = []
-            for started, until in sessions:
-                since, until = max(start, started), min(end, until)
-                changes = []
-                for series, item in names.items():
-                    first = db.execute("""SELECT max(at_ms) FROM value_history
-                        WHERE series = ? AND at_ms BETWEEN ? AND ?""", (series, started, since)).fetchone()[0]
-                    first = since if first is None else first
-                    changes += [(at, item, value) for at, value in db.execute(
-                        "SELECT at_ms, value FROM value_history WHERE series = ? AND at_ms >= ? AND at_ms < ?",
-                        (series, first, until))]
-                    changes += [(at, item, None) for at, wait in unread.get(group_of(item, tuple(unread)), ())
-                                if first <= at < until and at + wait < until]
-                changes.sort(key=lambda change: change[0])
-                changes = [(max(at, since), item, value) for at, item, value in changes]
-                values = {}
-                for index, (at, item, value) in enumerate(changes):
-                    if value is None:
-                        values.pop(item, None)
-                    else:
-                        values[item] = value
-                    after = changes[index + 1][0] if index + 1 < len(changes) else until
-                    if after > at and values:
-                        found.append((at / 1000, after / 1000, dict(values)))
+                names.update(run("""SELECT series, item FROM series WHERE device_id = ?
+                    AND (item = ? OR substr(item, 1, length(CAST(? AS text)) + 1) = CAST(? AS text) || '/')""",
+                    (device_id, item, item, item)))
+            periods = {}
+            for group, since, until, interval in run("""SELECT read_group, from_ms, until_ms, interval_ms
+                    FROM read_period WHERE device_id = ? AND from_ms < ? ORDER BY from_ms""",
+                    (device_id, end)) if names else ():
+                periods.setdefault(group, []).append((since, until, interval))
+            stops = {}  # the groups of an item -> when it was no longer read
+            for series, item in names.items():
+                groups = tuple(sorted((group for group in periods if group_of(item, (group,)) is not None),
+                                      key=len, reverse=True))
+                if groups not in stops:
+                    # Changes can be noticed while the group is not read, as long as the node sees the device.
+                    stops[groups] = {*unread([periods[group] for group in groups], self.until or end),
+                                     *unread([periods.get("", [])], self.until or end)}
+                events += [(at, item, None) for at in stops[groups] if start < at < end]
+                # What it was at the start, if it was being read then, and everything after that.
+                since = max((at for at in stops[groups] if at <= start), default=0)
+                for table, columns in (("change", "at_ms, number, text"), ("sample", "at_ms, value, NULL")):
+                    rows = run(f"""SELECT {columns} FROM {table} WHERE series = ? AND at_ms >= ? AND at_ms < ?
+                        ORDER BY at_ms DESC LIMIT 1""", (series, since, start))
+                    rows += run(f"SELECT {columns} FROM {table} WHERE series = ? AND at_ms >= ? AND at_ms < ?",
+                                (series, start, end))
+                    events += [(at, item, number if text is None else text) for at, number, text in rows]
+        events.sort(key=lambda event: event[0])
+        found, values = [], {}
+        for index, (at, item, value) in enumerate(events):
+            if value is None:
+                values.pop(item, None)
+            else:
+                values[item] = value
+            at, after = max(at, start), events[index + 1][0] if index + 1 < len(events) else end
+            if after > at and values:
+                if found and found[-1][1] == at / 1000 and found[-1][2] == values:
+                    found[-1] = found[-1][0], after / 1000, found[-1][2]
+                    continue
+                found.append((at / 1000, after / 1000, dict(values)))
         return found
 
-    @staticmethod
-    def unread(db, device_id, end):
-        """{group of items: [(when it stopped being read, for how long that may just be waiting)]} in ms."""
-        found = {}
-        for group, until, interval, followed, covered in db.execute("""
-                SELECT read_group, until_ms, interval_ms, EXISTS (SELECT 1 FROM read_period n
-                    WHERE n.device_id = p.device_id AND n.read_group = p.read_group AND n.from_ms > p.from_ms),
-                    EXISTS (SELECT 1 FROM read_period o
-                    WHERE o.device_id = p.device_id AND o.read_group = p.read_group AND o.from_ms != p.from_ms
-                        AND p.until_ms + 1 BETWEEN o.from_ms AND o.until_ms)
-                FROM read_period p WHERE device_id = ? AND from_ms < ?""", (device_id, end)):
-            stops = found.setdefault(group, [])
-            if not covered:  # it is when the clock was set back
-                stops.append((until + 1, 0 if followed else longest_wait(interval)))
-        return found
+
+def unread(groups, newest):
+    """[when a value was no longer read, in ms] from the periods of its groups.
+
+    groups: [(from, until, interval)] by group in order of time, the longest name first. Before a group
+    had a period of its own, its items were read with the next one. newest: how far the records go; a
+    period that ended just before that may only be waiting for its next reading.
+    """
+    found, limit = [], None
+    for periods in groups:
+        reached = None  # further than the period itself, when the clock was set back
+        for index, (since, until, interval) in enumerate(periods):
+            if limit is not None and since >= limit:
+                break
+            reached = until if reached is None else max(reached, until)
+            stop, following = reached + 1, periods[index + 1][0] if index + 1 < len(periods) else None
+            if following is None and stop + longest_wait(interval) >= newest:
+                stop = max(stop, newest)
+            if (following is None or following > stop) and (limit is None or stop < limit):
+                found.append(stop)
+        if periods:
+            limit = periods[0][0] if limit is None else min(limit, periods[0][0])
+    return found

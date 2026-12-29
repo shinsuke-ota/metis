@@ -2,7 +2,7 @@
 
 Every second is kept in memory for an hour. Ten-second means with their lowest and highest value go
 to an SQLite file of their own for a week, so graphs survive a restart. This is a display buffer of
-the node that serves the page; the measurement record is value_history.py.
+the node that serves the page; the measurement record is the monitor history.
 """
 import logging
 import math
@@ -14,6 +14,7 @@ from threading import Lock
 from time import monotonic, time
 
 from devices.readings import finite, stored
+from history_store import DatabaseError
 
 LOG = logging.getLogger(__name__)
 SECONDS = 3600
@@ -71,7 +72,7 @@ class Trends:
         self.full = []  # finished buckets waiting to be written
         self.pruned = 0.0
         self.lock = Lock()  # one writer at a time
-        self.history = None  # the ValueHistory that was read, and what of it: series -> [from, until]
+        self.history = None  # the ValueHistory that was read, with the files it has taken over, and what of it: series -> [from, until]
         self.filled = {}
         self.filling = Lock()
         self.ready = False
@@ -144,8 +145,9 @@ class Trends:
         if not self.filling.acquire(timeout=PATIENCE):
             return False
         try:
-            if history is not self.history:
-                self.history, self.filled = history, {}
+            source = history, history.importer.finished  # which adds to the past
+            if source != self.history:
+                self.history, self.filled = source, {}
             start, end = int(start // BUCKET) * BUCKET, int((history.until or 0) / 1000 // BUCKET) * BUCKET
             waiting = list(dict.fromkeys(names))
             while waiting:
@@ -165,7 +167,7 @@ class Trends:
                     if monotonic() > deadline:
                         return False
             return True
-        except sqlite3.Error:
+        except (sqlite3.Error, DatabaseError):
             LOG.exception("Could not read the monitor history for graphs")
             return True
         finally:
