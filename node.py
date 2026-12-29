@@ -233,7 +233,11 @@ class Configuration(BaseModel):
 
 def open_history(path, target):
     """The store is opened when it is written to: its database may be down when the node starts."""
-    return ValueHistory(path, HistoryStore(target, DB_PATH.with_suffix(".waiting.sqlite3")) if target else None)
+    if not target:
+        return ValueHistory(path)
+    # A file per destination: what waits for one must not end up in another.
+    waiting = DB_PATH.with_suffix(f".waiting-{hashlib.sha256(target.encode()).hexdigest()[:8]}.sqlite3")
+    return ValueHistory(path, HistoryStore(target, waiting))
 
 
 def open_history_at_start(path, target):

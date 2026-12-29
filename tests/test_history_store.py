@@ -149,6 +149,35 @@ def test_minutes(history, target):
         assert query(target, sql)[1] == ("b/count", ms(60), (89.5 * 60 + 1000) / 61, 60, 1000, 61)
 
 
+def test_minutes_of_samples_that_waited_for_days(target, tmp_path):
+    if "://" not in target:
+        pytest.skip("SQLite sums up every minute that is written")
+    import psycopg
+    store = HistoryStore(target, tmp_path / "w")
+    old = NOW * 1000 - 10 * history_store.DAY
+    for part in range(2):  # the second batch belongs to the same minute
+        batch = Batch()
+        batch.series["d", "v"] = "", "series"
+        batch.samples = {("d", "v", old + 1000 * (part * 30 + second)): float(second) for second in range(30)}
+        store.add(batch)
+    store.flush()
+    assert store.status()["error"] == ""
+    store.close()
+    with psycopg.connect(target, autocommit=True) as db:  # what stays when the samples are gone
+        db.execute("ALTER MATERIALIZED VIEW sample_1m SET (timescaledb.materialized_only = true)")
+        assert db.execute("SELECT at_ms, mean, reads FROM sample_1m").fetchall() == [(old, 14.5, 60)]
+
+
+def test_waiting_values_stay_with_their_destination(tmp_path, monkeypatch):
+    import node
+    monkeypatch.setattr(node, "DB_PATH", tmp_path / "node.sqlite3")
+    one, other = (node.open_history(str(tmp_path / "old"), str(tmp_path / name)).store for name in "ab")
+    batch = Batch()
+    batch.periods["d", "", 1] = 2, None
+    one.waiting.add([batch])
+    assert len(one.waiting) == 1 and len(other.waiting) == 0
+
+
 def test_old_samples_go_and_minutes_stay_in_sqlite(tmp_path):
     path = str(tmp_path / "s.sqlite3")
     store, batch, old = HistoryStore(path, tmp_path / "w"), Batch(), int(time.time() * 1000) - 32 * history_store.DAY

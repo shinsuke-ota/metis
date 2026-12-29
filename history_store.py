@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 LOG = logging.getLogger(__name__)
 MINUTE, HOUR, DAY = 60_000, 3_600_000, 86_400_000  # ms
 KEEP_DAYS = 31
+LOOK_BACK = 3 * DAY  # how far TimescaleDB looks for changes when it sums up minutes by itself
 WAITING_MAX = 4_000_000_000  # bytes of the waiting file; 10 AMANEQ need about 0.1 GB per hour
 PATIENCE = 4  # seconds one flush may spend on what has been waiting
 VIEWS = """
@@ -219,7 +220,7 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS sample_1m
     WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
     SELECT series, time_bucket({MINUTE}::bigint, at_ms) AS at_ms, avg(value) AS mean, min(value) AS low,
         max(value) AS high, count(*) AS reads FROM sample GROUP BY 1, 2 WITH NO DATA;
-SELECT add_continuous_aggregate_policy('sample_1m', start_offset => {3 * DAY}::bigint, end_offset => {2 * MINUTE}::bigint,
+SELECT add_continuous_aggregate_policy('sample_1m', start_offset => {LOOK_BACK}::bigint, end_offset => {2 * MINUTE}::bigint,
     schedule_interval => interval '5 minutes', if_not_exists => true);
 ALTER MATERIALIZED VIEW sample_1m SET (timescaledb.compress = true);
 SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => true);
@@ -293,6 +294,21 @@ SELECT add_compression_policy('sample_1m', {7 * DAY}::bigint, if_not_exists => t
                             until_ms = greatest(read_period.until_ms, excluded.until_ms)""")):
                 if rows:
                     self.db.execute(statement, [list(column) for column in zip(*rows)])
+        self.sum_up_late({at // MINUTE * MINUTE for _, at, _ in samples})
+
+    def sum_up_late(self, minutes):
+        """Sum up minutes that TimescaleDB no longer looks at, after a long time without the database.
+
+        If this fails, so does writing the batch, which is then written again. Minutes at the end of
+        KEEP_DAYS are left alone: with some of their samples removed already, the sum would be wrong.
+        """
+        now_ms = int(time() * 1000)
+        late = sorted(at for at in minutes if now_ms - (KEEP_DAYS - 1) * DAY <= at < now_ms - LOOK_BACK + HOUR)
+        while late:
+            start = end = late.pop(0)
+            while late and late[0] == end + MINUTE:
+                end = late.pop(0)
+            self.db.execute("CALL refresh_continuous_aggregate('sample_1m', %s::bigint, %s::bigint)", (start, end + MINUTE))
 
     def tidy(self, now_ms):
         pass
