@@ -27,6 +27,7 @@ from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from monitor_history import SQLiteMonitorHistory, sample_identity
+from value_history import ValueHistory
 import summary_layout
 from devices.readings import Readings
 from summary_page import MAX_SERIES, Summary
@@ -171,6 +172,9 @@ def parse_request_timeout(value):
     return timeout if 0 < timeout <= MAX_REQUEST_TIMEOUT else None
 
 
+VALUES_FLUSH = 5  # seconds between writes of the value history
+
+
 class Operation(BaseModel):
     operation: str
     parameters: dict = {}
@@ -244,6 +248,8 @@ class Node:
             raise ValueError("Invalid NODE_MONITOR_MODE or NODE_MONITOR_INTERVAL")
         history_path = self.config["monitor_db"]
         self.monitor_history = SQLiteMonitorHistory(history_path) if history_path else None
+        self.value_history = ValueHistory(history_path) if history_path else None
+        self.values_observed = self.values_flushed = float("-inf")
         self.bind_plugin_services(self.devices)
         self.child_states = {}  # direct child ID -> last state and connection flag
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
@@ -488,6 +494,7 @@ class Node:
             if changed or samples:
                 await self.record_samples(samples)
                 if self.devices.get(instance) is device:
+                    self.observe_values(device_id, values)
                     await self.forward_monitors(device_id, values, samples)
         await self.update_state()
 
@@ -498,6 +505,26 @@ class Node:
                 await asyncio.to_thread(self.trends.flush)
         except Exception:  # must never stop the node's monitoring loop
             log.exception("recording trends failed")
+
+    def observe_values(self, device_id, values):
+        """Hand changed values to the history at once; with periodic recording only record_values() does."""
+        if self.value_history and self.sample_mode != "periodic":
+            self.value_history.observe(device_id, values)
+
+    async def record_values(self):
+        """Called every second. What changed in between is already waiting: see observe_values()."""
+        history, now = self.value_history, monotonic()
+        if history is None:
+            return
+        try:
+            if self.sample_mode != "periodic" or now - self.values_observed >= self.sample_interval:
+                self.values_observed = now
+                history.observe_catalog(self.catalog())
+            if now - self.values_flushed >= VALUES_FLUSH:
+                self.values_flushed = now
+                await asyncio.to_thread(history.flush)
+        except Exception:  # must never stop the node's monitoring loop
+            log.exception("recording monitor values failed")
 
     def samples_to_send(self, samples, instance):
         now = monotonic()
@@ -536,6 +563,7 @@ class Node:
             return
         if changed:
             advertised[device_id]["monitors"] = values
+            self.observe_values(device_id, values)
             await self.notify_change()
         if samples:
             previous = advertised[device_id].get("samples", [])
@@ -850,6 +878,7 @@ async def lifespan(app):
             await node.publish_monitors()
             node.summary.observe(node)
             await node.record_trends()
+            await node.record_values()
             await asyncio.sleep(1)
     tasks = [asyncio.create_task(tick())]
     await node.update_state()
@@ -869,6 +898,8 @@ async def lifespan(app):
                 await app.state.upstream_task
         await node.close_devices()
         await asyncio.to_thread(node.trends.finish)
+        if node.value_history:
+            await asyncio.to_thread(node.value_history.flush)
 
 
 app = FastAPI(title="Metis", version=METIS_VERSION, lifespan=lifespan)
@@ -964,12 +995,15 @@ async def get_config():
 @app.put("/api/config")
 async def put_config(values: Configuration):
     changed = validate_config(values, node.config)
-    history = node.monitor_history
+    history, value_history = node.monitor_history, node.value_history
     if changed["monitor_db"] != node.config["monitor_db"]:
         try:
             history = await asyncio.to_thread(SQLiteMonitorHistory, changed["monitor_db"]) if changed["monitor_db"] else None
+            value_history = await asyncio.to_thread(ValueHistory, changed["monitor_db"]) if changed["monitor_db"] else None
         except (sqlite3.Error, OSError, ValueError) as error:
             raise HTTPException(422, f"監視履歴の SQLite ファイルを開けません: {error}") from None
+    if value_history is not node.value_history and node.value_history:
+        await asyncio.to_thread(node.value_history.flush)
     before, after = registrations(node.config), registrations(changed)
     registration_changed = before != after
     connection_changed = any(changed[key] != node.config[key] for key in ("node_id", "parent_ws"))
@@ -978,11 +1012,13 @@ async def put_config(values: Configuration):
         programs.configured_dirs = changed["allowed_program_dirs"]
         node.request_timeout = float(changed["request_timeout"])
         node.monitor_history = history
+        node.value_history = value_history
         node.sample_mode = changed["monitor_mode"]
         node.sample_interval = float(changed["monitor_interval"])
         if timing_changed:
             node.sent_sample_values.clear()
             node.last_sample_send.clear()
+            node.values_observed = node.values_flushed = float("-inf")
 
     if not connection_changed and not registration_changed:
         save_config(changed)

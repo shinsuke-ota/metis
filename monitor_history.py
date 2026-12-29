@@ -103,7 +103,7 @@ class SQLiteMonitorHistory:
         if not isinstance(samples, list) or not samples:
             return
         try:
-            with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+            with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
                 db.execute("PRAGMA foreign_keys = ON")
                 for sample in samples:
                     if not isinstance(sample, dict):
