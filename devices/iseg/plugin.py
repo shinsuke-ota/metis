@@ -142,6 +142,11 @@ class IsegDevice(BaseDevice):
             return DeviceStatus.WARNING
         return DeviceStatus.HEALTHY
 
+    def history_kinds(self):
+        return {
+            "iseg": "change", "iseg/modules/*/channels/*/Status.voltageMeasure/value": "series",
+            "iseg/modules/*/channels/*/Status.currentMeasure/value": "series"}
+
     def monitors(self):
         modules = {}
         for (line, address, channel, name), item in sorted(self.values.items()):

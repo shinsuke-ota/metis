@@ -325,6 +325,9 @@ class MailNotifyDevice(BaseDevice):
 
     # ----- monitor -----
 
+    def history_kinds(self):
+        return {"notify": "change"}
+
     def monitors(self):
         public = {key: value for key, value in self.settings().items() if key != "password"}
         problems = [{"device_id": device_id, "kind": kind, "since": problem["at"], "detail": problem["detail"],

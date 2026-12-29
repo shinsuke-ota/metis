@@ -32,6 +32,9 @@ class AmaneqInitialize(BaseDevice):
             }
         self.boards = boards
 
+    def history_kinds(self):
+        return {"initialization": "change"}
+
     def monitors(self):
         return {"initialization": {
             "boards": list(self.boards.values()),

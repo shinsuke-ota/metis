@@ -66,6 +66,15 @@ class BaseDevice(ABC):
         """
         return {}
 
+    def history_kinds(self):
+        """How the monitor history keeps values: {path in monitors(): kind}, where * stands for any one name.
+
+        "series": a number with a row for every reading; "change": a row when the value changes, for settings
+        and states; "off": not kept. The longest path that fits counts, "off" always. Without a path, numbers
+        are "series" and everything else is "change".
+        """
+        return {}
+
     def status(self) -> DeviceStatus:
         """Return the current device status if the plugin defines one."""
         return DeviceStatus.UNDEFINED

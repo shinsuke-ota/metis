@@ -933,6 +933,12 @@ class NestDAQDevice(BaseDevice):
         return {} if self.read_at is None else dict.fromkeys(
             ("nestdaq/services", "nestdaq/summary", "nestdaq/run_number"), self.read_at)
 
+    def history_kinds(self):
+        return {
+            "nestdaq": "change", "nestdaq/polled_at": "off",  # the times of reading are kept anyway
+            **{f"nestdaq/services/*/instances/*/{name}": "series" for name in (
+                "cpu", "ram", "msg_in", "msg_out", "mb_in", "mb_out")}}
+
     def monitors(self):
         services = {}
         for (service, instance), item in sorted(self.instances.items()):

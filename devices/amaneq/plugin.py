@@ -38,6 +38,7 @@ class AmaneqDevice(BaseDevice):
         self.tdc_registers = None
         self.xadc = None
         self.xadc_at = None
+        self.unsaved_channels = []  # scaler channels that are left out of the history
         self.scaler_time = None  # when the values were read, for the history
         self.xadc_time = None
         self.job = None
@@ -46,7 +47,8 @@ class AmaneqDevice(BaseDevice):
         self.lock = asyncio.Lock()
 
     def settings(self):
-        return {"host": self.host, "mezzanine": self.mezzanine, "scaler_interval": self.scaler_interval}
+        return {"host": self.host, "mezzanine": self.mezzanine, "scaler_interval": self.scaler_interval,
+                "unsaved_channels": self.unsaved_channels}
 
     def restore_settings(self, settings):
         host = settings.get("host", "").strip()
@@ -56,6 +58,7 @@ class AmaneqDevice(BaseDevice):
         self.host = str(IPv4Address(host)) if host else ""
         self.mezzanine = mezzanine
         self.scaler_interval = settings.get("scaler_interval", 1)
+        self.unsaved_channels = settings.get("unsaved_channels", [])
 
     def slots(self):
         if self.firmware == driver.HRTDC:
@@ -263,6 +266,8 @@ class AmaneqDevice(BaseDevice):
             mask = items["mask"]
             await self.operate("apply_mask", {"mask": mask,
                                               "unmask": [ch for ch in self.mask_channels() if ch not in mask]})
+        if "unsaved_channels" in items:
+            await self.operate("set_unsaved_channels", {"channels": items["unsaved_channels"]})
         if "scaler_interval" in items:
             await self.operate("set_scaler_interval", {"seconds": items["scaler_interval"]})
         return {"written": list(items)}
@@ -289,7 +294,7 @@ class AmaneqDevice(BaseDevice):
             if name == "configure" and set(parameters) == {"host", "mezzanine"}:
                 if not isinstance(parameters["host"], str):
                     raise ValueError("IPv4 アドレスを指定してください")
-                self.restore_settings({**parameters, "scaler_interval": self.scaler_interval})
+                self.restore_settings({**self.settings(), **parameters})
                 self.next_poll = 0
                 self.scaler_frames = {}
                 self.previous.clear()
@@ -307,6 +312,13 @@ class AmaneqDevice(BaseDevice):
                     raise ValueError("更新周期は 1〜60 秒で指定してください")
                 self.scaler_interval = seconds
                 self.next_poll = min(self.next_poll, monotonic() + seconds)
+                return self.settings()
+
+            if name == "set_unsaved_channels" and set(parameters) == {"channels"}:
+                channels = parameters["channels"]
+                if not isinstance(channels, list) or any(type(ch) is not int or not 0 <= ch < 128 for ch in channels):
+                    raise ValueError("チャンネルは 0〜127 の一覧で指定してください")
+                self.unsaved_channels = sorted(set(channels))
                 return self.settings()
 
             if name == "read_scalers" and not parameters:
@@ -396,6 +408,12 @@ class AmaneqDevice(BaseDevice):
                 return {"masked_channels": self.mask}
 
         raise ValueError("未対応の AMANEQ 操作です")
+
+    def history_kinds(self):
+        return {
+            "amaneq": "change", "amaneq/channels/*/count": "series", "amaneq/channels/*/rate": "series",
+            "amaneq/scaler_frames": "series", "amaneq/xadc": "series",
+            **{f"amaneq/channels/{channel}": "off" for channel in self.unsaved_channels}}
 
     def monitors(self):
         return {"amaneq": {**self.settings(), "firmware": driver.FIRMWARE.get(self.firmware),

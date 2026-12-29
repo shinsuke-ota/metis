@@ -58,6 +58,10 @@ def _times(value):
     return isinstance(value, dict) and all(_non_negative_int(at) and at < 2**53 for at in value.values())
 
 
+def _kinds(value):
+    return isinstance(value, dict) and all(isinstance(kind, str) for kind in value.values())
+
+
 def _dict(value):
     return isinstance(value, dict)
 
@@ -180,6 +184,7 @@ def valid_catalog_entry(info):
     assets = info.get("assets")
     return (isinstance(plugin, dict) and isinstance(plugin.get("entry"), str)
             and isinstance(plugin.get("revision"), str) and isinstance(assets, dict)
+            and _kinds(info.get("history_kinds", {}))
             and isinstance(info.get("monitors", {}), dict) and _times(info.get("read_at", {})))
 
 

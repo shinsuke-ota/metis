@@ -112,6 +112,10 @@ class RPH034Device(BaseDevice):
         self.labels[channel - 1] = label.strip()
         return {"label": self.labels[channel - 1]}
 
+    def history_kinds(self):
+        return {
+            "rph034": "change", "rph034/channels/*/voltage": "series", "rph034/channels/*/current": "series"}
+
     def monitors(self):
         return {"rph034": {
             "online": bool(self.readings), "host": self.host, "port": self.port, "error": self.error,

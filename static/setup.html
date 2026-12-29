@@ -30,6 +30,8 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 <legend>監視履歴</legend>
 <label>SQLite ファイル <input name="monitor_db" placeholder="例：monitor.sqlite3" autocomplete="off"></label>
 <p>ノード上のパスを指定します。このノードと配下のノードの、すべての機器のすべての監視値を保存します。親ノードだけに指定すれば足ります。空欄にすると、このノードでの履歴保存を停止します。</p>
+<label>新しい保存先（試験用） <input name="history_store" size="40" placeholder="例：postgresql:///metis" autocomplete="off"></label>
+<p>PostgreSQL + TimescaleDB の接続先か、別の SQLite ファイルを指定すると、同じ値をそちらの新しい表にも書きます。グラフと呼び名は、まだ上の SQLite ファイルを読みます。パスワードはここに書かず、<code>~/.pgpass</code> に書いてください。</p>
 <label>保存のしかた
 <select name="monitor_mode">
 <option value="change">変わるたびに</option><option value="periodic">一定周期ごと</option>
@@ -107,7 +109,7 @@ async function load() {
       form.elements.device_plugin.append(option);
     }
     form.elements.device_plugin.value = data.device_plugin;
-    for (const key of ['monitor_db', 'monitor_mode', 'monitor_interval', 'request_timeout']) {
+    for (const key of ['monitor_db', 'history_store', 'monitor_mode', 'monitor_interval', 'request_timeout']) {
       form.elements[key].value = data[key];
     }
     form.elements.allowed_program_dirs.value = (data.allowed_program_dirs ?? []).join('\n');
