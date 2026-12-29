@@ -171,11 +171,15 @@ class ChannelNames:
                 end = min((row[1] for row in rows if row[1] > start), default=None) if end is None else end
             self.write(db, "experiment", [*rows, [name, start, end]])
 
-    def change_periods(self, table, changes):
+    def change_periods(self, table, changes, remove=False):
         """changes: [(name, start as it is, new start or KEEP, new end, None or KEEP)], all or none.
 
+        remove: take these periods away instead, with KEEP for both ends.
+
         What ended where a period began goes on ending there: an earlier assignment of the same
-        channel, or whatever experiment came before.
+        channel, or whatever experiment came before. When a period that has not ended is removed, what
+        it had put an end to goes on, as if it had never been registered. Removing one that has ended
+        leaves its time without a name. The recorded values stay in either case.
         """
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -184,12 +188,18 @@ class ChannelNames:
             for name, old_start, start, end in changes:
                 index = next((i for i, row in enumerate(before) if row[:2] == [name, ms(old_start)]), None)
                 if index is None:
-                    raise ValueError("変更する期間が見つかりません。「更新」を押してください")
+                    raise ValueError("指定した期間が見つかりません。「更新」を押してください")
                 if start is not KEEP:
                     rows[index][1] = ms(start)
                     for old, row in zip(before, rows):
                         if old[2] == before[index][1] and (table == "experiment" or old[0] == name):
                             row[2] = ms(start)
+            removed = [(name, ms(start)) for name, start, *_ in changes] if remove else []
+            for gone in [row for row in reversed(rows) if (row[0], row[1]) in removed]:  # the latest first
+                rows.remove(gone)
+                for row in rows:
+                    if gone[2] is None and row[2] == gone[1] and (table == "experiment" or row[0] == gone[0]):
+                        row[2] = None
             for name, old_start, _, end in changes:
                 if end is not KEEP:
                     index = next(i for i, row in enumerate(before) if row[:2] == [name, ms(old_start)])
