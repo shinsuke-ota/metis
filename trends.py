@@ -11,12 +11,16 @@ from collections import deque
 from contextlib import closing
 from pathlib import Path
 from threading import Lock
-from time import time
+from time import monotonic, time
+
+from devices.readings import finite, stored
 
 LOG = logging.getLogger(__name__)
 SECONDS = 3600
 BUCKET = 10
 KEEP = 8 * 86400
+CHUNK = 6 * 3600  # read from the history at once
+PATIENCE = 2  # seconds a request may spend on that; the next one goes on
 POINTS = 360  # drawn across the width of a graph
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trend_series (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -27,6 +31,38 @@ CREATE TABLE IF NOT EXISTS trend (
 """
 
 
+def means(past, places):
+    """Ten-second (start, mean, low, high) of a reading, each value weighted by how long it lasted."""
+    result, bucket, seconds, total, low, high = [], None, 0.0, 0.0, 0.0, 0.0
+    for start, end, items in past:
+        value = None
+        for place in places:
+            if place.online and not items.get(place.online):
+                continue
+            below = {item[len(place.item):]: found for item, found in items.items()
+                     if item == place.item or item.startswith(place.item + "/")}
+            if below:
+                # "" is the item itself; what is below it is named without the first slash.
+                value = place.number({name.removeprefix("/"): found for name, found in below.items()})
+                break
+        if not finite(value):
+            continue
+        while start < end:
+            at = int(start // BUCKET) * BUCKET
+            if at != bucket:
+                if seconds:
+                    result.append((bucket, total / seconds, low, high))
+                bucket, seconds, total, low, high = at, 0.0, 0.0, value, value
+            part = min(end, at + BUCKET) - start
+            seconds += part
+            total += value * part
+            low, high = min(low, value), max(high, value)
+            start = min(end, at + BUCKET)
+    if seconds:
+        result.append((bucket, total / seconds, low, high))
+    return result
+
+
 class Trends:
     def __init__(self, path):
         self.path = Path(path)
@@ -35,6 +71,9 @@ class Trends:
         self.full = []  # finished buckets waiting to be written
         self.pruned = 0.0
         self.lock = Lock()  # one writer at a time
+        self.history = None  # the ValueHistory that was read, and what of it: series -> [from, until]
+        self.filled = {}
+        self.filling = Lock()
         self.ready = False
 
     def database(self):
@@ -82,36 +121,104 @@ class Trends:
             if not rows:
                 return
             try:
-                with closing(self.database()) as db, db:
-                    db.executemany("INSERT OR IGNORE INTO trend_series (name) VALUES (?)", {(row[0],) for row in rows})
-                    db.executemany("""INSERT OR REPLACE INTO trend (series, at, mean, low, high)
-                        SELECT id, ?, ?, ?, ? FROM trend_series WHERE name = ?""",
-                        [(start, total / count, low, high, name) for name, start, total, count, low, high in rows])
-                    if now - self.pruned > 3600:
-                        self.pruned = now
-                        db.execute("DELETE FROM trend WHERE at < ?", (now - KEEP,))
+                self.write([(name, start, total / count, low, high) for name, start, total, count, low, high in rows],
+                           now, "REPLACE")
             except sqlite3.Error:
                 LOG.exception("Could not save trends to %s", self.path)
+
+    def write(self, rows, now, conflict):
+        with closing(self.database()) as db, db:
+            db.executemany("INSERT OR IGNORE INTO trend_series (name) VALUES (?)", {(row[0],) for row in rows})
+            db.executemany(f"""INSERT OR {conflict} INTO trend (series, at, mean, low, high)
+                SELECT id, ?, ?, ?, ? FROM trend_series WHERE name = ?""", [(*row[1:], row[0]) for row in rows])
+            if now - self.pruned > 3600:
+                self.pruned = now
+                db.execute("DELETE FROM trend WHERE at < ?", (now - KEEP,))
+
+    def fill(self, history, names, start, now):
+        """Add what the history has since start and the buffer lacks. Blocking: run it in a thread.
+
+        Newest first, and only as much as fits in a moment. Returns whether that was all.
+        """
+        deadline = monotonic() + PATIENCE
+        if not self.filling.acquire(timeout=PATIENCE):
+            return False
+        try:
+            if history is not self.history:
+                self.history, self.filled = history, {}
+            start, end = int(start // BUCKET) * BUCKET, int((history.until or 0) / 1000 // BUCKET) * BUCKET
+            waiting = list(dict.fromkeys(names))
+            while waiting:
+                for name in list(waiting):
+                    done = self.filled.get(name)
+                    if done is None or done[1] < end - CHUNK:
+                        done = [end, end]
+                    if done[1] < end:
+                        since, until = done[1], end
+                    elif start < done[0]:
+                        since, until = max(start, done[0] - CHUNK), done[0]
+                    else:
+                        waiting.remove(name)
+                        continue
+                    self.copy(history, name, since, until, now)
+                    self.filled[name] = [min(done[0], since), max(done[1], until)]
+                    if monotonic() > deadline:
+                        return False
+            return True
+        except sqlite3.Error:
+            LOG.exception("Could not read the monitor history for graphs")
+            return True
+        finally:
+            self.filling.release()
+
+    def copy(self, history, name, start, end, now):
+        device_id, _, key = name.partition("/")
+        places = stored(key)
+        items = {item for place in places for item in (place.item, place.online) if item}
+        rows = [(name, *row) for row in means(history.past(device_id, items, start, end), places)]
+        if rows:
+            with self.lock:
+                self.write(rows, now, "IGNORE")  # what was seen every second is finer than periodic records
 
     def stored(self, name, start, end):
         try:
             with closing(self.database()) as db:
                 return [(at + BUCKET / 2, mean, low, high, BUCKET) for at, mean, low, high in db.execute(
                     """SELECT at, mean, low, high FROM trend JOIN trend_series ON id = series
-                    WHERE name = ? AND at >= ? AND at < ? ORDER BY at""", (name, start, end))]
+                    WHERE name = ? AND at >= ? AND at <= ? ORDER BY at""", (name, start, end))]
         except sqlite3.Error:
             LOG.exception("Could not read trends from %s", self.path)
             return []
 
-    def points(self, name, recent, span, now):
-        """[time, mean, low, high] across the span, with None where values are missing."""
-        start = now - span
-        recent = [(at, value, value, value, 1) for at, value in recent if at >= start]
+    def points(self, sources, recent, span, now):
+        """[time, mean, low, high] across the span, with None where values are missing.
+
+        sources: [(from, until, name)] in order, with None for no limit; recent: what snapshot() gave.
+        """
+        found = []
+        for since, until, name in sources:
+            start, end = max(now - span, since or 0), now if until is None else min(now, until)
+            if start < end:
+                found += self.found(name, recent[name], span, start, end, now)
+        return self.thinned(found, span)
+
+    def found(self, name, recent, span, start, end, now):
+        recent = [(at, value, value, value, 1) for at, value in recent if start <= at < end]
         # Seconds are only needed for short spans; elsewhere they fill in what is not written yet.
         if span > SECONDS:
             recent = [point for point in recent if point[0] >= now - 3 * BUCKET]
-        first = recent[0][0] if recent else now
-        found = self.stored(name, start, first - BUCKET) + recent
+        result, last = [], start
+        for point in recent:
+            if not result or point[0] - last > 3 * BUCKET:  # not in memory, but perhaps in the file
+                result += self.stored(name, last, point[0] - BUCKET)
+            result.append(point)
+            last = point[0]
+        if not result or end - last > 3 * BUCKET:
+            result += self.stored(name, last, end - BUCKET)
+        return result
+
+    @staticmethod
+    def thinned(found, span):
         step, result, group, last = span / POINTS, [], [], None
 
         def close():

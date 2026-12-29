@@ -1,3 +1,7 @@
+STORED = {"temperature:{}": "amaneq/xadc/{}/temperature", "rate:{}": "amaneq/channels/{}/rate",
+          "count:{}": "amaneq/channels/{}/count"}
+
+
 def readings(monitors):
     data = monitors.get("amaneq") or {}
     found = {}

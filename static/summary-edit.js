@@ -57,7 +57,7 @@ export function createEditor({data, refresh, saved}) {
       if (!response.ok) throw new Error(await failure(response));
       draft.value = await response.json();
       original = JSON.stringify(draft.value);
-      readings.value = await fetch('/api/readings').then(r => r.ok ? r.json() : []);
+      readings.value = await fetch('/api/readings?channels=true').then(r => r.ok ? r.json() : []);
       active.value = true;
       openPage(Math.max(0, draft.value.pages.findIndex(item => item.id === data.value.page.id)));
     } catch (error) { message.value = `編集を始められません：${error.message}`; }
@@ -103,23 +103,24 @@ export function createEditor({data, refresh, saved}) {
   const tick = (label, checked, onChange, type = 'checkbox', attrs = {}) => h('label', [
     h('input', {type, checked, onChange: event => onChange(event.target.checked), ...attrs}), label]);
 
+  const deviceName = id => id === 'channel' ? 'チャンネル対応の呼び名' : id;
   function seriesField(item, picked) {
     const names = new Map(readings.value.flatMap(device => device.readings.map(reading =>
-      [`${device.device_id}/${reading.key}`, `${device.device_id} ${reading.label}`])));
+      [`${device.device_id}/${reading.key}`, device.device_id === 'channel' ? reading.label : `${device.device_id} ${reading.label}`])));
     const device = readings.value.find(other => other.device_id === picking.value) ?? readings.value[0];
     const set = value => editCard(target => { target.options[item.key] = value; });
     return h('fieldset', [h('legend', `${item.label}（${picked.length} 個、24 個まで）`),
       ...picked.map(id => h('div', {class: 'picked', key: id}, [h('span', names.get(id) ?? id),
         button('外す', () => set(picked.filter(other => other !== id)), {'aria-label': `${names.get(id) ?? id} を外す`})])),
       readings.value.length ? h('select', {'aria-label': '機器', value: device.device_id, onChange: event => { picking.value = event.target.value; }},
-        readings.value.map(other => h('option', {value: other.device_id}, other.device_id))) : h('p', {class: 'sub'}, 'グラフにできる値がありません'),
+        readings.value.map(other => h('option', {value: other.device_id}, deviceName(other.device_id)))) : h('p', {class: 'sub'}, 'グラフにできる値がありません'),
       device ? h('select', {'aria-label': '値を追加', value: '', disabled: picked.length >= 24, onChange: event => {
         const key = event.target.value;
         event.target.value = '';
         if (key) set([...picked, `${device.device_id}/${key}`]);
       }}, [h('option', {value: ''}, '値を選んで追加'), ...device.readings.filter(r => !picked.includes(`${device.device_id}/${r.key}`))
         .map(r => h('option', {value: r.key}, `${r.label}${r.unit ? `（${r.unit}）` : ''}`))]) : null,
-      h('p', {class: 'sub'}, '新しく選んだ値の記録は、保存したときから始まります。')]);
+      h('p', {class: 'sub'}, '監視履歴を保存しているノードでは、過去の値もすぐに出ます。保存していないノードでは、カードを保存したときから記録します。')]);
   }
 
   function field(item, card) {

@@ -1,3 +1,6 @@
+STORED = {f"{key}:{{}}": f"rph034/channels/{{}}/{key}" for key in ("voltage", "current", "set_voltage")}
+
+
 def readings(monitors):
     """Voltages and currents are the raw values of the device, so they have no unit."""
     found = {}

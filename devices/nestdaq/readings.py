@@ -1,5 +1,24 @@
 from devices.summary import total
 
+ONLINE = "nestdaq/online"
+
+
+def number(values):
+    try:
+        return int(values.get(""))
+    except (TypeError, ValueError):
+        return None
+
+
+def summed(key):
+    return lambda values: total(value for name, value in values.items() if name.endswith(f"/{key}"))
+
+
+STORED = {"running": ("nestdaq/summary", lambda values: int(values.get("") == "RUNNING")),
+          "run_number": ("nestdaq/latest_run_number", number),
+          "mb_in:{}": ("nestdaq/services/{}/instances", summed("mb_in")),
+          "mb_out:{}": ("nestdaq/services/{}/instances", summed("mb_out"))}
+
 
 def readings(monitors):
     data = monitors.get("nestdaq") or {}

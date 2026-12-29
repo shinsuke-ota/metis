@@ -4,6 +4,11 @@ A plugin takes part by adding devices/<name>/readings.py with ``readings(monitor
 that returns ``{key: (label, unit, value)}`` from the monitor values the plugin already publishes.
 A key is a name, optionally followed by arguments: ``rate:3`` is written ``rate('NODE:ID', 3)`` in a
 formula. A value that cannot be told now is None; a device that cannot be read returns no keys.
+
+To show the past of its readings from the monitor history as well, the module says where they are:
+``STORED = {"rate:{}": "amaneq/channels/{}/rate"}``, or ``(item, function)`` when the number has to be
+worked out from ``{rest of the item's name: value}`` of what the history has at and below that item.
+``ONLINE`` may name an item that is 0 while the values are old.
 """
 import importlib
 import importlib.util
@@ -11,6 +16,9 @@ import logging
 import math
 import re
 from functools import lru_cache
+from typing import Callable, NamedTuple
+
+from value_history import item_name, item_part
 
 LOG = logging.getLogger(__name__)
 
@@ -73,3 +81,85 @@ class Readings:
         if found[2] is None:
             raise Unavailable(f"{device_id} の {key} が読めていません")
         return found[2]
+
+
+class Stored(NamedTuple):
+    """Where the monitor history has a reading."""
+    item: str
+    number: Callable  # {rest of the item's name: value} -> number or None
+    online: str | None
+
+
+def fit(template, text, part="[^/]+?"):
+    """The parts of text that stand in the {} of the template, or None."""
+    found = re.fullmatch(f"({part})".join(map(re.escape, template.split("{}"))), text)
+    return found and found.groups()
+
+
+def templates():
+    from devices.registry import PLUGINS  # which imports the plugins, and one of them this module
+    for name in PLUGINS:
+        source = module(name)
+        for key, where in getattr(source, "STORED", {}).items():
+            item, number = where if isinstance(where, tuple) else (where, lambda values: values.get(""))
+            yield key, item, number, getattr(source, "ONLINE", None)
+
+
+@lru_cache(maxsize=4096)
+def stored(key):
+    """Every place a reading may be. The device tells which: it may be away, and its plugin unknown."""
+    return [Stored(item.format(*map(item_name, parts)), number, online)
+            for template, item, number, online in templates() if (parts := fit(template, key, ".+?")) is not None]
+
+
+def kind_of(key):
+    return key.partition(":")[0]
+
+
+@lru_cache(maxsize=4096)
+def stored_key(item, kind):
+    """The key of the reading of this kind ("rate") kept at the item, or at the entry whose value the item is."""
+    for name in (item, item.removesuffix("/value")):
+        for template, where, _, _ in templates():
+            if kind_of(template) == kind and (parts := fit(where, name)) is not None:
+                return template.format(*map(item_part, parts))
+    return None
+
+
+def channel_series(logical, part, key):
+    """The series ID of a value by the name of its channel, which follows it from module to module.
+
+    It has the kind of the reading as well, because several can be worked out from the same items.
+    """
+    return "/".join(["channel", item_name(logical), kind_of(key), *([part] if part else [])])
+
+
+def sources(series, channels):
+    """[(from, until, device ID, key)] a series is made of, in seconds; None is without limit.
+
+    channels: what ChannelNames.channels has. Most series are one reading: "<device ID>/<key>".
+    """
+    device_id, _, key = series.partition("/")
+    if device_id != "channel":
+        return [(None, None, device_id, key)]
+    logical, kind, part = [*key.split("/", 2), "", ""][:3]
+    found = []
+    for start, end, device_id, item in channels.get(item_part(logical), []):
+        key = stored_key(f"{item}/{part}" if part else item, kind)
+        if key:
+            found.append((start, end, device_id, key))
+    return found
+
+
+def channel_readings(readings, channels):
+    """[(channel, part, device ID, key)] of what the channels stand for now."""
+    found = []
+    for logical, periods in channels.items():
+        _, end, device_id, item = periods[-1]
+        for key in readings.of(device_id) if end is None else ():
+            for where in dict.fromkeys(place.item for place in stored(key)):
+                if where == item or where + "/value" == item:
+                    found.append((logical, "", device_id, key))
+                elif where.startswith(item + "/") and stored_key(where, kind_of(key)) == key:
+                    found.append((logical, where[len(item) + 1:], device_id, key))
+    return found

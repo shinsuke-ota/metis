@@ -28,7 +28,7 @@ from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from value_history import ValueHistory
 import summary_layout
-from devices.readings import Readings
+from devices.readings import Readings, sources
 from summary_page import MAX_SERIES, Summary
 from trends import KEEP, Trends
 
@@ -886,11 +886,13 @@ async def get_summary(page: str = ""):
 
 
 @app.get("/api/readings")
-async def get_readings():
-    """Every number that a graph or a formula can use, by device."""
+async def get_readings(channels: bool = False):
+    """Every number that a graph or a formula can use, by device; with channels also by their names, for graphs."""
     catalog = node.catalog()
     readings = Readings(catalog)
-    return [{"device_id": device_id, "plugin_id": info["plugin"].get("plugin_id"), "connected": info["connected"],
+    names = node.summary.channel_choices(node, readings) if channels else []
+    first = [{"device_id": "channel", "plugin_id": None, "connected": True, "readings": names}] if names else []
+    return first + [{"device_id": device_id, "plugin_id": info["plugin"].get("plugin_id"), "connected": info["connected"],
              "readings": [{"key": key, "label": label, "unit": unit, "value": value}
                           for key, (label, unit, value) in found.items()]}
             for device_id, info in catalog.items() if (found := readings.of(device_id))]
@@ -898,12 +900,21 @@ async def get_readings():
 
 @app.get("/api/trends")
 async def get_trends(series: list[str] = Query(max_length=MAX_SERIES), span: int = Query(3600, ge=60, le=KEEP)):
-    """Points [time, mean, low, high] of recorded readings, with null where values are missing."""
-    now, recent = time(), node.trends.snapshot(series)
+    """Points [time, mean, low, high] of readings, with null where values are missing.
+
+    complete is false while older values are still being taken from the monitor history: ask again.
+    """
+    now, history = time(), node.value_history
+    parts = {name: [(start, end, f"{device_id}/{key}") for start, end, device_id, key
+                    in sources(name, history.names.channels if history else {})] for name in series}
+    names = {part[2] for found in parts.values() for part in found}
+    recent = node.trends.snapshot(names)
 
     def read():
-        return {name: node.trends.points(name, recent[name], span, now) for name in series}
-    return {"now": now, "span": span, "series": await asyncio.to_thread(read)}
+        complete = node.trends.fill(history, sorted(names), now - span, now) if history else True
+        return {"now": now, "span": span, "complete": complete,
+                "series": {name: node.trends.points(found, recent, span, now) for name, found in parts.items()}}
+    return await asyncio.to_thread(read)
 
 
 @app.get("/api/summary/layout")
