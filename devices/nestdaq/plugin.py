@@ -256,7 +256,7 @@ class NestDAQDevice(BaseDevice):
         """Stop the run and start the next one. A failure turns auto run off: it is never retried."""
         try:
             # Do not stop a run that is taking data when the next one is known not to start.
-            self.refuse_without_ip(self.instances, "ランは止めずに続けています")
+            await self.refuse_without_ip(("all",), "ランは止めずに続けています")
             await self.note("auto_run", f"{elapsed:.0f} 秒経過したためランを切り替えます")
             stopped = await self.run_stop(("all",), True)
             started = await self.run_start(None, ("all",))
@@ -690,8 +690,10 @@ class NestDAQDevice(BaseDevice):
         """Wait until every addressed instance is in one of the allowed states."""
         await self.wait_until(lambda: self.not_yet(services, allowed, label), label)
 
-    def refuse_without_ip(self, instances, note):
-        names = model.without_ip(instances, self.separator)
+    async def refuse_without_ip(self, services, note):
+        """Fail when a process to be started, or one it connects to, has lost its address."""
+        topology = await model.read_topology(self.client(), self.separator)
+        names = model.without_ip(model.selected(self.instances, model.with_peers(services, topology)), self.separator)
         if names:
             raise JobFailed("IP アドレスが Redis から消えているプロセスがあります: " + ", ".join(names[:10])
                             + "。このまま接続すると相手のプロセスが落ちることがあります。"
@@ -701,7 +703,7 @@ class NestDAQDevice(BaseDevice):
         """Before a start: everybody at rest in the same state, with nothing left from the last run."""
         await self.wait_for(services, model.STABLE_STATES, "遷移途中のプロセスがない状態")
         current = model.selected(self.instances, services)
-        self.refuse_without_ip(self.instances, "状態遷移コマンドは送っていません")
+        await self.refuse_without_ip(services, "状態遷移コマンドは送っていません")
         if len({item["state"] for item in current.values()}) > 1:
             # For example a process restarted while the others stayed connected to its old address.
             states = {}
@@ -724,23 +726,24 @@ class NestDAQDevice(BaseDevice):
     async def advance(self, services, before, command, after):
         """Send one command to processes that are all in the state before it, and wait for all of them."""
         current = model.selected(await model.read_instances(self.client(), self.separator), services)
-        if not any(item["state"] == before for item in current.values()):
-            return  # this step was already done when the start was requested
-        self.job["step"] = command
-        await self.publish(command, services)
         passed = model.STABLE_STATES[model.STABLE_STATES.index(after):]
-        await self.wait_for(services, passed, after)
+        if any(item["state"] == before for item in current.values()):
+            self.job["step"] = command
+            await self.publish(command, services)
+            await self.wait_for(services, passed, after)
+        # The checks also run for a step done earlier: a start that failed on them may be requested again.
         targets = model.selected(self.instances, services)
-        if after == "INITIALIZED":
+        states = {item["state"] for item in targets.values()}
+        if after == "INITIALIZED" and states & {"INITIALIZED", "BOUND"}:
             # The last moment to find out: connecting to a wrong set of peers hangs or kills processes.
-            self.refuse_without_ip(self.instances, "そのあと「IDLE に戻す」を使ってください")
+            await self.refuse_without_ip(services, "そのあと「IDLE に戻す」を使ってください")
             problems = model.peer_problems(self.instances, await model.read_channels(self.client(), self.separator),
                                            await model.read_topology(self.client(), self.separator),
                                            targets, self.separator)
             if problems:
                 raise JobFailed("接続相手の数え方がプロセス間で合っていません: " + self.describe(problems)
                                 + "。「IDLE に戻す」のあとで開始し直してください")
-        elif after == "BOUND":
+        elif after == "BOUND" and "BOUND" in states:
             # BOUND is shown before the process has looked up its peers' addresses.
             async def looking_up():
                 return (await self.not_yet(services, passed, after)

@@ -391,6 +391,11 @@ def test_overlooked_peer_stops_the_start_before_connecting(linked, fake):
     job = finished(linked, "start_run")
     assert job["status"] == "failed" and "Builder:Builder-1=in の相手 Sampler-0 が抜けている" in job["message"]
     assert published(linked) == ["INIT DEVICE"]
+    # Asking again does not slip past the check with the same wrong peers.
+    assert operate(linked, "start_run")[0] == 200
+    wait_for(lambda: monitor(linked)["job"]["id"] != job["id"])
+    assert "Sampler-0 が抜けている" in finished(linked, "start_run")["message"]
+    assert published(linked) == ["INIT DEVICE"]
     assert operate(linked, "reset_to_idle")[0] == 200
     assert finished(linked, "reset_to_idle")["status"] == "succeeded"
 
@@ -448,3 +453,16 @@ def test_start_refuses_processes_in_different_states(daq, fake):
     job = finished(daq, "start_run")
     assert job["status"] == "failed" and "状態がそろっていません" in job["message"]
     assert "DEVICE READY: Sampler-0" in job["message"] and published(daq) == ["CONNECT"]
+
+
+def test_missing_ip_only_matters_to_connected_services(linked, fake, redis_url):
+    fake("Sampler=1", "Builder=1", "Other=1")
+    wait_for(lambda: len(counts(linked)) == 3)
+    redis_cli(redis_url, "hdel", "daq_service:Other:Other-0:health", "hostIp")
+    assert operate(linked, "start_run", services=["Sampler", "Builder"])[0] == 200
+    assert finished(linked, "start_run")["status"] == "succeeded"
+    assert operate(linked, "stop_run", services=["Sampler", "Builder"])[0] == 200
+    assert finished(linked, "stop_run")["status"] == "succeeded"
+    redis_cli(redis_url, "hdel", "daq_service:Sampler:Sampler-0:health", "hostIp")
+    assert operate(linked, "start_run", services=["Builder"])[0] == 200
+    assert "Sampler:Sampler-0" in finished(linked, "start_run")["message"]  # Builder connects to it

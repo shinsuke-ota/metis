@@ -364,6 +364,14 @@ def unconnected(channels, targets, sep=":"):
     return behind
 
 
+def with_peers(services, topology):
+    """The addressed services and those they are linked to."""
+    if "all" in services:
+        return ["all"]
+    ends = [(link["from_service"], link["to_service"]) for link in topology["links"]]
+    return sorted(set(services) | {b for a, b in ends if a in services} | {a for a, b in ends if b in services})
+
+
 def without_ip(instances, sep=":"):
     """Processes whose health key lost hostIp; nestdaq writes it only when the process starts."""
     return sorted(join(service, instance, sep=sep)
