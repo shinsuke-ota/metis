@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 import pytest
 
 import trends as trends_module
-from devices.readings import Readings, channel_readings, device_readings, finite, module, sources, stored, stored_key
+from devices.readings import (Readings, channel_readings, channel_series, device_readings, finite, module, sources,
+                              stored, stored_key)
 from devices.registry import PLUGINS
 from tests.test_calculated_values import board, daq, entry
 from tests.test_tree import http, nodes, wait_for  # noqa: F401
@@ -116,14 +117,30 @@ def test_a_channel_is_followed_to_its_new_module(tmp_path):
     found = channel_readings(Readings(catalog), history.channels)
     assert set(found) == {("E/1", "beam", "rate", "n:b", "rate:5"), ("E/1", "beam", "count", "n:b", "count:5"),
                           ("E/1", "one", "", "n:a", "rate:4")}
-    drawn = [p for p in points(trends, history, "channel/E%2F1/beam/rate", 1000, 11_000, history.channels) if p]
+    drawn = [p for p in points(trends, history, "channel/E%2F1/beam/rate/rate", 1000, 11_000, history.channels) if p]
     assert 10_100 <= drawn[0][0] < 10_120
     assert {p[1] for p in drawn if p[0] < 10_490} == {10} and {p[1] for p in drawn if p[0] > 10_510} == {90}
     assert ValueHistory(tmp_path / "h.sqlite3").channels == history.channels
-    assert sources("channel/E%2F1/nothing/rate", history.channels) == []
+    assert sources("channel/E%2F1/nothing/rate/rate", history.channels) == []
     # An instance of a service is not the sum that the reading of the service shows.
-    assert stored_key("nestdaq/services/a/instances/0/mb_in") is None
-    assert stored_key("iseg/modules/0:1/channels/3/Status.voltageMeasure/value") == "voltage:0/1/3"
+    assert stored_key("nestdaq/services/a/instances/0/mb_in", "mb_in") is None
+    assert stored_key("iseg/modules/0:1/channels/3/Status.voltageMeasure/value", "voltage") == "voltage:0/1/3"
+
+
+def test_input_and_output_of_a_service_stay_apart_in_a_channel(tmp_path):
+    history = ValueHistory(tmp_path / "h.sqlite3")
+    catalog = {"n:daq": daq(1)}
+    catalog["n:daq"]["monitors"]["nestdaq"]["services"] = [
+        {"service": "a", "instances": [{"instance": "a-0", "mb_in": 1, "mb_out": 2}]}]
+    history.observe_catalog(catalog, now=100)
+    history.flush(now=200)
+    history.assign("E", "sum", "n:daq", "nestdaq/services/a/instances", moment(110))
+    history.assign("E", "all", "n:daq", "nestdaq/services/a", moment(110))
+    found = channel_readings(Readings(catalog), history.channels)
+    assert len(found) == 4
+    for experiment, logical, part, device_id, key in found:
+        series = channel_series(experiment, logical, part, key)
+        assert [source[2:] for source in sources(series, history.channels)] == [(device_id, key)]
 
 
 def test_graph_of_a_value_nobody_had_picked(nodes, tmp_path):  # noqa: F811
@@ -140,6 +157,6 @@ def test_graph_of_a_value_nobody_had_picked(nodes, tmp_path):  # noqa: F811
         "valid_from": "2026-01-01T00:00:00+09:00"}})
     assert status == 200, body
     names = http("GET", node.url + "/api/readings?channels=true")[1][0]
-    assert names["device_id"] == "channel" and {r["key"] for r in names["readings"]} == {"E1/beam/rate", "E1/beam/count"}
+    assert names["device_id"] == "channel" and {r["key"] for r in names["readings"]} == {"E1/beam/rate/rate", "E1/beam/count/count"}
     assert all(r["device_id"] != "channel" for r in http("GET", node.url + "/api/readings")[1])
-    assert drawn("channel/E1/beam/count")
+    assert drawn("channel/E1/beam/count/count")

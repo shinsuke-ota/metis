@@ -173,7 +173,7 @@ class Summary:
         choices = []
         for experiment, logical, part, device_id, key in channel_readings(readings, self.channels(node)):
             label, unit, value = readings.of(device_id)[key]
-            choices.append({"key": channel_series(experiment, logical, part).partition("/")[2],
+            choices.append({"key": channel_series(experiment, logical, part, key).partition("/")[2],
                             "label": f"{logical}（{experiment}） {label}", "unit": unit, "value": value})
         return choices
 

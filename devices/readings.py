@@ -112,19 +112,26 @@ def stored(key):
             for template, item, number, online in templates() if (parts := fit(template, key, ".+?")) is not None]
 
 
+def kind_of(key):
+    return key.partition(":")[0]
+
+
 @lru_cache(maxsize=4096)
-def stored_key(item):
-    """The key of the reading that is kept at the item, or at the entry whose value the item is."""
+def stored_key(item, kind):
+    """The key of the reading of this kind ("rate") kept at the item, or at the entry whose value the item is."""
     for name in (item, item.removesuffix("/value")):
         for template, where, _, _ in templates():
-            if (parts := fit(where, name)) is not None:
+            if kind_of(template) == kind and (parts := fit(where, name)) is not None:
                 return template.format(*map(item_part, parts))
     return None
 
 
-def channel_series(experiment, logical, part=""):
-    """The series ID of a value of an experiment's channel, which follows it from module to module."""
-    return "/".join(["channel", item_name(experiment), item_name(logical), *([part] if part else [])])
+def channel_series(experiment, logical, part, key):
+    """The series ID of a value of an experiment's channel, which follows it from module to module.
+
+    It has the kind of the reading as well, because several can be worked out from the same items.
+    """
+    return "/".join(["channel", item_name(experiment), item_name(logical), kind_of(key), *([part] if part else [])])
 
 
 def sources(series, channels):
@@ -135,10 +142,10 @@ def sources(series, channels):
     device_id, _, key = series.partition("/")
     if device_id != "channel":
         return [(None, None, device_id, key)]
-    experiment, logical, part = [*key.split("/", 2), "", ""][:3]
+    experiment, logical, kind, part = [*key.split("/", 3), "", "", ""][:4]
     found = []
     for start, end, device_id, item in channels.get((item_part(experiment), item_part(logical)), []):
-        key = stored_key(f"{item}/{part}" if part else item)
+        key = stored_key(f"{item}/{part}" if part else item, kind)
         if key:
             found.append((start, end, device_id, key))
     return found
@@ -153,6 +160,6 @@ def channel_readings(readings, channels):
             for where in dict.fromkeys(place.item for place in stored(key)):
                 if where == item or where + "/value" == item:
                     found.append((experiment, logical, "", device_id, key))
-                elif where.startswith(item + "/") and stored_key(where) == key:
+                elif where.startswith(item + "/") and stored_key(where, kind_of(key)) == key:
                     found.append((experiment, logical, where[len(item) + 1:], device_id, key))
     return found
