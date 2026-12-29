@@ -32,12 +32,14 @@ class AmaneqDevice(BaseDevice):
         self.channels = []
         self.mask = None
         self.previous = {}
-        self.read_times = {}
+        self.slot_times = {}
         self.error = ""
         self.hbf_state = None
         self.tdc_registers = None
         self.xadc = None
         self.xadc_at = None
+        self.scaler_time = None  # when the values were read, for the history
+        self.xadc_time = None
         self.job = None
         self.poll_task = None
         self.job_task = None
@@ -124,6 +126,7 @@ class AmaneqDevice(BaseDevice):
             samples = {}
             frames = {}
             readings = {}
+            scaler_time = time()
             for slot in self.slots():
                 sample = await driver.read_scaler(self.host, slot, firmware)
                 read_at = time()
@@ -134,13 +137,16 @@ class AmaneqDevice(BaseDevice):
                 channels.extend({"channel": i, "slot": slot, "count": count, "rate": rate}
                                 for i, (count, rate) in enumerate(zip(sample[2], rates), first))
                 samples[slot] = sample
-                readings[slot] = (previous, sample, self.read_times.get(slot), read_at)
-                self.read_times[slot] = read_at
+                readings[slot] = (previous, sample, self.slot_times.get(slot), read_at)
+                self.slot_times[slot] = read_at
             self.previous, self.channels, self.scaler_frames = samples, channels, frames
+            self.scaler_time = scaler_time if channels else None
             self.hbf_state = await driver.read_hbf_state(self.host)
             if self.xadc_at is None or monotonic() - self.xadc_at >= XADC_INTERVAL:
                 self.xadc_at = monotonic()
+                xadc_time = time()
                 self.xadc = await driver.read_xadc(self.host, [slot for slot in self.slots() if slot != "main"])
+                self.xadc_time = xadc_time
             self.error = ""
             return readings
         except ConnectionError as exc:
@@ -287,7 +293,7 @@ class AmaneqDevice(BaseDevice):
                 self.next_poll = 0
                 self.scaler_frames = {}
                 self.previous.clear()
-                self.read_times.clear()
+                self.slot_times.clear()
                 self.channels, self.firmware, self.version, self.mask = [], None, None, None
                 self.hbf_state = None
                 self.tdc_registers = None
@@ -398,6 +404,11 @@ class AmaneqDevice(BaseDevice):
                            "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job,
                            "hbf_state": self.hbf_state, "tdc_registers": self.tdc_registers, "xadc": self.xadc,
                            "tdc_register_specs": self.register_specs()}}
+
+    def read_times(self):
+        times = {"amaneq/xadc": self.xadc_time,
+                 **dict.fromkeys(("amaneq/channels", "amaneq/scaler_frames", "amaneq/hbf_state"), self.scaler_time)}
+        return {name: at for name, at in times.items() if at is not None}
 
     def status(self):
         if self.firmware is None or self.error:

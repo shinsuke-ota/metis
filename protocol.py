@@ -12,6 +12,11 @@ Version history
   2  ``v`` on every message, welcome, topology, ancestry, conflict,
      catalog_delta, catalog_resync, request ``timeout``, reply ``error_kind``
      (``timeout`` keeps a downstream timeout distinct from a lost connection)
+
+Within version 2, optional parts are announced as ``features`` in hello and welcome:
+  read_times  ``read_at`` in monitor messages and catalog entries, and the message read_times, which
+              says that values were read again and are the same. ``read_at`` is {group of items: ms since
+              the epoch} as stamped by the node that has the device; other nodes pass it on unchanged.
 """
 import json
 from numbers import Real
@@ -27,7 +32,8 @@ CLOSE_INVALID_HELLO = 1008  # policy violation, as before versioning
 
 FEATURE_CATALOG_DELTA = "catalog_delta"
 FEATURE_TOPOLOGY = "topology"
-FEATURES = (FEATURE_CATALOG_DELTA, FEATURE_TOPOLOGY)
+FEATURE_READ_TIMES = "read_times"
+FEATURES = (FEATURE_CATALOG_DELTA, FEATURE_TOPOLOGY, FEATURE_READ_TIMES)
 
 NODE_ID_PATTERN = r"[A-Za-z0-9_-]{1,100}"
 
@@ -46,6 +52,10 @@ def _number(value):
 
 def _non_negative_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _times(value):
+    return isinstance(value, dict) and all(_non_negative_int(at) and at < 2**53 for at in value.values())
 
 
 def _dict(value):
@@ -77,7 +87,9 @@ SCHEMAS = {
     "topology": ({"subtree": _string_list}, {}),
     "ancestry": ({"path": _string_list}, {}),
     "conflict": ({"node_ids": _string_list}, {"reason": _string}),
-    "monitor": ({"device_id": _non_empty_string, "monitors": _dict}, {"samples": list}),
+    "monitor": ({"device_id": _non_empty_string, "monitors": _dict},
+                {"samples": list, "read_at": _times}),
+    "read_times": ({"device_id": _non_empty_string, "read_at": _times}, {}),
     "state": ({"value": _dict}, {}),
     "request": ({"request_id": _non_empty_string, "device_id": _non_empty_string,
                  "operation": _string},
@@ -168,12 +180,12 @@ def valid_catalog_entry(info):
     assets = info.get("assets")
     return (isinstance(plugin, dict) and isinstance(plugin.get("entry"), str)
             and isinstance(plugin.get("revision"), str) and isinstance(assets, dict)
-            and isinstance(info.get("monitors", {}), dict))
+            and isinstance(info.get("monitors", {}), dict) and _times(info.get("read_at", {})))
 
 
 # Fields that change with every monitor update and travel in ``monitor``
 # messages instead of catalog diffs.
-VOLATILE_FIELDS = ("monitors", "samples")  # samples: only sent by older nodes, and not used
+VOLATILE_FIELDS = ("monitors", "read_at", "samples")  # samples: only sent by older nodes, and not used
 
 
 def catalog_metadata(catalog):

@@ -109,6 +109,8 @@ curl -X POST http://127.0.0.1:8000/api/devices/C1/operations \
 
 **カタログの差分転送**　接続直後は全体のカタログを送り、その後は通し番号つきの `catalog_delta`（追加・変更したフィールド・削除）だけを送ります。状態だけが変わっても画面プラグインの JavaScript は再送しません。親が番号の欠落を検出すると `catalog_resync` を送り、子は全体を送り直します。版 1 の親には従来どおり全体を送ります。
 
+**読み取り時刻**　`monitor` とカタログは、値のほかに `read_at`（項目のまとまりごとの読み取り時刻、UNIX 時刻のミリ秒）を運びます。値が同じで読み直しただけのときは、時刻だけの `read_times` を送ります。どちらも、`welcome` の `features` に `read_times` がある親にだけ送ります。
+
 ## NestDAQ とプロセス管理
 
 `devices/nestdaq` は NestDAQ の Redis に直接つなぎ、FairMQ プロセスの状態・メトリクス・ラン番号・トポロジーを監視し、ラン開始・停止、ラン番号の設定、トポロジー（エンドポイントとリンク）の編集を行います。`devices/process` は各ホストで `start_device.sh` などのプログラムを起動・停止します。詳しくは各ディレクトリの README を参照してください。依存パッケージ `redis` を `requirements.txt` に追加しています。
@@ -200,8 +202,10 @@ rate('TDC:tdc1', 3) + rate('TDC:tdc1', 5)
 
 - 値は変わったときだけ書きます。行がない間は、前の値のままです。
 - 項目が消えたとき（機器やノードとの通信が切れたときなど）は `NULL` を書きます。
-- 値を記録していた期間は `value_session` に残ります。期間の外（ノードの停止中など）の値は分かりません。
-- 時刻は、保存するノードが値を受け取った時刻です。書き込みは５秒ごとです。
+- 時刻は、機器につながっているノードのプラグインが値を読み取った時刻です。途中のノードと親は書き換えません。ノードの時計がずれていると記録もずれるので、NTP などで合わせてください。5 秒以上のずれはログに出し、`/api/states` の `topology.clock_offsets` に秒数を出します。
+- 値を読めていた期間は `read_period` に、いっしょに読む項目のまとまり（`read_group`。AMANEQ なら `amaneq/channels` と `amaneq/xadc` など、空文字はほかのすべて）ごとに残ります。行がない間に「同じ値だった」のか「読めていなかった」のかは、これで区別します。読み取りがいつもの間隔の 3 倍（最短 10 秒）を超えて途切れると期間を分け、再開したときに値をすべて書き直します。
+- 読み取り時刻を送らない古い版の子ノードの値は、親が受け取った時刻になり、`read_period` は残りません。
+- 保存するノードが記録していた期間は `value_session` に残ります。期間の外（ノードの停止中など）の値は分かりません。書き込みは５秒ごとです。
 - 設定値や状態も、監視値に出ているものは入ります。AMANEQ のマスクと TDC レジスタは、METIS から読むか書くかしたときの値です。
 - 「保存のしかた」を「一定周期ごと」にすると、その周期ごとに見た値だけを保存します。保存量を減らしたいときに使います。
 - 古い値は自動では消えません。保存量の目安は、毎秒読む AMANEQ 64 ch 1 台で 1 日約 0.25 GB です（模擬の値での計測）。
@@ -221,6 +225,11 @@ SELECT device_id, item, value FROM value_series JOIN value_history h USING (seri
 WHERE at_ms = (SELECT max(at_ms) FROM value_history WHERE series = h.series
                AND at_ms BETWEEN (SELECT started_ms FROM value_session
                                   WHERE :t BETWEEN started_ms AND until_ms) AND :t);
+```
+
+```sql
+-- 読めていた期間（interval_ms は読み取りの間隔）
+SELECT read_group, from_ms, until_ms, interval_ms FROM read_period WHERE device_id = 'daq1:amaneq' ORDER BY 1, 2;
 ```
 
 `at` は UTC です。値と単位は機器が返したままです（iseg なら `.../Status.voltageMeasure/value` と `.../unit`）。

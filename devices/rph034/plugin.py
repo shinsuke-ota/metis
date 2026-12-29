@@ -1,6 +1,7 @@
 """Four-channel RPH-034 control and monitoring."""
 import asyncio
 from ipaddress import IPv4Address
+from time import time
 
 from devices.base import BaseDevice, DeviceStatus
 from .rbcp import read_channels, zero_channel
@@ -13,6 +14,7 @@ class RPH034Device(BaseDevice):
         self.host = ""
         self.port = 4660
         self.readings = []
+        self.read_at = None
         self.error = ""
         self.task = None
         self.lock = asyncio.Lock()
@@ -36,8 +38,10 @@ class RPH034Device(BaseDevice):
 
     async def poll(self):
         async with self.lock:
+            read_at = time()
             try:
                 self.readings = await asyncio.to_thread(read_channels, self.host, self.port)
+                self.read_at = read_at
                 self.error = ""
             except OSError as exc:
                 self.readings = []
@@ -117,6 +121,9 @@ class RPH034Device(BaseDevice):
                 for channel, label in enumerate(self.labels, start=1)
             ],
         }}
+
+    def read_times(self):
+        return {} if self.read_at is None else {"rph034/channels": self.read_at}
 
     def status(self):
         return DeviceStatus.HEALTHY if self.readings else DeviceStatus.UNKNOWN
