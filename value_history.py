@@ -5,8 +5,7 @@ items ("amaneq/channels/35/rate") and an item is written when its value changes.
 moment an item disappeared, for example because its device was disconnected. An item without a new
 row kept its value, as long as this node was recording: value_session holds those periods.
 
-channel_assignment names a channel of an experiment and says which items it stands for since when, so
-that a name can be followed (view channel_log) after a module was replaced.
+Names for the items, which stay the same when a module is replaced, are in channel_names.py.
 
 observe() is called on the event loop and only queues; flush() does the work in a thread.
 """
@@ -15,10 +14,10 @@ import logging
 import math
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
 from threading import Lock
 from time import time
 
+from channel_names import ChannelNames
 from operation_log import redact
 
 LOG = logging.getLogger(__name__)
@@ -36,25 +35,6 @@ CREATE TABLE IF NOT EXISTS value_session (started_ms INTEGER PRIMARY KEY, until_
 CREATE VIEW IF NOT EXISTS value_log AS
     SELECT device_id, item, at_ms, strftime('%Y-%m-%dT%H:%M:%fZ', at_ms / 1000.0, 'unixepoch') AS at, value
     FROM value_history JOIN value_series USING (series);
-CREATE TABLE IF NOT EXISTS channel_assignment (
-    experiment_id TEXT NOT NULL, logical_channel TEXT NOT NULL, device_id TEXT NOT NULL, item TEXT NOT NULL,
-    from_ms INTEGER NOT NULL, until_ms INTEGER, CHECK (until_ms IS NULL OR until_ms > from_ms),
-    PRIMARY KEY (experiment_id, logical_channel, from_ms)
-);
--- part is the rest of the item's name when the channel stands for a group of items ("" otherwise).
--- The value a channel already had when its assignment began is shown at that moment.
-CREATE VIEW IF NOT EXISTS channel_log AS
-    SELECT a.experiment_id, a.logical_channel, substr(s.item, length(a.item) + 2) AS part,
-        max(h.at_ms, a.from_ms) AS at_ms,
-        strftime('%Y-%m-%dT%H:%M:%fZ', max(h.at_ms, a.from_ms) / 1000.0, 'unixepoch') AS at,
-        h.value, s.device_id, s.item
-    FROM channel_assignment a
-    JOIN value_series s ON s.device_id = a.device_id
-        AND (s.item = a.item OR (s.item > a.item || '/' AND s.item < a.item || '0'))
-    JOIN value_history h ON h.series = s.series AND (a.until_ms IS NULL OR h.at_ms < a.until_ms)
-        AND h.at_ms >= coalesce((SELECT max(at_ms) FROM value_history WHERE series = s.series AND at_ms BETWEEN
-            (SELECT max(started_ms) FROM value_session WHERE a.from_ms BETWEEN started_ms AND until_ms)
-            AND a.from_ms), a.from_ms);
 """
 
 
@@ -116,10 +96,6 @@ def snapshot(values):
     return values
 
 
-def iso(at_ms):
-    return None if at_ms is None else datetime.fromtimestamp(at_ms / 1000, timezone.utc).isoformat()
-
-
 class ValueHistory:
     def __init__(self, path):
         self.path = path
@@ -134,7 +110,7 @@ class ValueHistory:
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript(SCHEMA)
             self.until = db.execute("SELECT max(until_ms) FROM value_session").fetchone()[0]
-        self.channels = self.read_channels()
+        self.names = ChannelNames(path)
 
     def observe(self, device_id, values, part="monitors", now=None):
         """values: a dict, or None when the device can no longer be seen."""
@@ -244,80 +220,3 @@ class ValueHistory:
                     if after > at and values:
                         found.append((at / 1000, after / 1000, dict(values)))
         return found
-
-    # ----- names of an experiment's channels -----
-
-    def read_channels(self):
-        """{(experiment, channel): [(from, until or None, device, item)]}, times in seconds."""
-        channels = {}
-        with closing(sqlite3.connect(self.path, timeout=5)) as db:
-            for experiment, logical, device, item, start, end in db.execute("""SELECT experiment_id, logical_channel,
-                    device_id, item, from_ms, until_ms FROM channel_assignment ORDER BY from_ms"""):
-                channels.setdefault((experiment, logical), []).append(
-                    (start / 1000, None if end is None else end / 1000, device, item))
-        return channels
-
-    def assignments(self):
-        with closing(sqlite3.connect(self.path, timeout=5)) as db:
-            devices = [row[0] for row in db.execute("SELECT DISTINCT device_id FROM value_series ORDER BY 1")]
-            rows = db.execute("""SELECT experiment_id, logical_channel, device_id, item, from_ms, until_ms
-                FROM channel_assignment ORDER BY experiment_id, logical_channel, from_ms""").fetchall()
-        return {"devices": devices, "assignments": [
-            {"experiment_id": experiment, "logical_channel": logical, "device_id": device, "item": item,
-             "valid_from": iso(start), "valid_until": iso(end)}
-            for experiment, logical, device, item, start, end in rows]}
-
-    def items(self, device_id):
-        """What a channel can stand for: single items, and the groups they are in."""
-        with closing(sqlite3.connect(self.path, timeout=5)) as db:
-            items = {row[0] for row in db.execute("SELECT item FROM value_series WHERE device_id = ?", (device_id,))}
-        groups = {item[:at] for item in items for at, letter in enumerate(item) if letter == "/"}
-        return {"groups": sorted(groups - items), "items": sorted(items)}
-
-    def assign(self, experiment, logical, device_id, item, starts_at):
-        """The channel stands for item from now on; its previous assignment ends then."""
-        start = round(starts_at.timestamp() * 1000)
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM value_series WHERE device_id = ? AND (item = ? OR (item > ? AND item < ?))",
-                              (device_id, item, item + "/", item + "0")).fetchone():
-                raise ValueError("監視履歴に保存されている機器と項目を指定してください")
-            previous = db.execute("""SELECT from_ms, until_ms FROM channel_assignment
-                WHERE experiment_id = ? AND logical_channel = ? ORDER BY from_ms DESC LIMIT 1""",
-                (experiment, logical)).fetchone()
-            if previous:
-                old_start, old_end = previous
-                if start <= old_start or old_end is not None and start < old_end:
-                    raise ValueError("開始日時は既存の割り当て期間と重ならない日時にしてください")
-                if old_end is None:
-                    db.execute("""UPDATE channel_assignment SET until_ms = ?
-                        WHERE experiment_id = ? AND logical_channel = ? AND from_ms = ?""",
-                        (start, experiment, logical, old_start))
-            db.execute("INSERT INTO channel_assignment VALUES (?, ?, ?, ?, ?, NULL)",
-                       (experiment, logical, device_id, item, start))
-        self.channels = self.read_channels()
-
-    def move_start(self, experiment, logical, starts_at, new_start):
-        """Correct when an assignment began. The one before it, if it ended there, ends at the new time."""
-        old, new = round(starts_at.timestamp() * 1000), round(new_start.timestamp() * 1000)
-        current = "experiment_id = ? AND logical_channel = ? AND from_ms = ?"
-        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            found = db.execute(f"SELECT until_ms FROM channel_assignment WHERE {current}",
-                               (experiment, logical, old)).fetchone()
-            if not found:
-                raise ValueError("この対応は見つかりません。「機器と対応を更新」を押してください")
-            if found[0] is not None and new >= found[0]:
-                raise ValueError("開始日時は、この対応の終了より前にしてください")
-            before = db.execute("""SELECT from_ms, until_ms FROM channel_assignment
-                WHERE experiment_id = ? AND logical_channel = ? AND from_ms < ? ORDER BY from_ms DESC LIMIT 1""",
-                (experiment, logical, old)).fetchone()
-            if before:
-                start, end = before
-                if new <= start:
-                    raise ValueError("開始日時は、１つ前の対応の開始より後にしてください")
-                if end == old or end > new:
-                    db.execute(f"UPDATE channel_assignment SET until_ms = ? WHERE {current}",
-                               (new, experiment, logical, start))
-            db.execute(f"UPDATE channel_assignment SET from_ms = ? WHERE {current}", (new, experiment, logical, old))
-        self.channels = self.read_channels()

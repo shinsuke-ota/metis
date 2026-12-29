@@ -111,46 +111,20 @@ def test_a_channel_is_followed_to_its_new_module(tmp_path):
     catalog = {"n:a": board({3: 10, 4: 11}), "n:b": board({5: 90}), "n:daq": daq(1)}
     history.observe_catalog(catalog, now=10_000)
     history.flush(now=11_000)
-    history.assign("E/1", "beam", "n:a", "amaneq/channels/3", moment(10_100))
-    history.assign("E/1", "beam", "n:b", "amaneq/channels/5", moment(10_500))
-    history.assign("E/1", "one", "n:a", "amaneq/channels/4/rate", moment(10_100))
-    found = channel_readings(Readings(catalog), history.channels)
-    assert set(found) == {("E/1", "beam", "rate", "n:b", "rate:5"), ("E/1", "beam", "count", "n:b", "count:5"),
-                          ("E/1", "one", "", "n:a", "rate:4")}
-    drawn = [p for p in points(trends, history, "channel/E%2F1/beam/rate/rate", 1000, 11_000, history.channels) if p]
+    history.names.assign("be/am", "n:a", "amaneq/channels/3", moment(10_100))
+    history.names.assign("be/am", "n:b", "amaneq/channels/5", moment(10_500))
+    history.names.assign("one", "n:a", "amaneq/channels/4/rate", moment(10_100))
+    found = channel_readings(Readings(catalog), history.names.channels)
+    assert set(found) == {("be/am", "rate", "n:b", "rate:5"), ("be/am", "count", "n:b", "count:5"),
+                          ("one", "", "n:a", "rate:4")}
+    drawn = [p for p in points(trends, history, "channel/be%2Fam/rate/rate", 1000, 11_000, history.names.channels) if p]
     assert 10_100 <= drawn[0][0] < 10_120
     assert {p[1] for p in drawn if p[0] < 10_490} == {10} and {p[1] for p in drawn if p[0] > 10_510} == {90}
-    assert ValueHistory(tmp_path / "h.sqlite3").channels == history.channels
-    assert sources("channel/E%2F1/nothing/rate/rate", history.channels) == []
+    assert ValueHistory(tmp_path / "h.sqlite3").names.channels == history.names.channels
+    assert sources("channel/nothing/rate/rate", history.names.channels) == []
     # An instance of a service is not the sum that the reading of the service shows.
     assert stored_key("nestdaq/services/a/instances/0/mb_in", "mb_in") is None
     assert stored_key("iseg/modules/0:1/channels/3/Status.voltageMeasure/value", "voltage") == "voltage:0/1/3"
-
-
-def test_the_start_of_an_assignment_can_be_changed(tmp_path):
-    history, trends = ValueHistory(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
-    history.observe_catalog({"n:a": board({0: 10, 1: 20})}, now=10_000)
-    history.flush(now=11_000)
-
-    def periods():
-        return [(start, end, item[-1]) for start, end, _, item in history.channels["E", "x"]]
-
-    def first():
-        return points(trends, history, "channel/E/x/rate/rate", 1000, 11_000, history.channels)[0][0]
-    history.assign("E", "x", "n:a", "amaneq/channels/0", moment(10_900))
-    assert first() >= 10_900
-    history.move_start("E", "x", moment(10_900), moment(10_100))
-    assert periods() == [(10_100, None, "0")] and 10_100 <= first() < 10_120
-    # The one before ends where the next one begins, in both directions.
-    history.assign("E", "x", "n:a", "amaneq/channels/1", moment(10_800))
-    history.move_start("E", "x", moment(10_800), moment(10_500))
-    assert periods() == [(10_100, 10_500, "0"), (10_500, None, "1")]
-    history.move_start("E", "x", moment(10_500), moment(10_600))
-    assert periods() == [(10_100, 10_600, "0"), (10_600, None, "1")]
-    for old, new in ((10_600, 10_100), (10_100, 10_600), (10_555, 10_200)):
-        with pytest.raises(ValueError):
-            history.move_start("E", "x", moment(old), moment(new))
-    assert periods() == [(10_100, 10_600, "0"), (10_600, None, "1")]
 
 
 def test_input_and_output_of_a_service_stay_apart_in_a_channel(tmp_path):
@@ -160,13 +134,13 @@ def test_input_and_output_of_a_service_stay_apart_in_a_channel(tmp_path):
         {"service": "a", "instances": [{"instance": "a-0", "mb_in": 1, "mb_out": 2}]}]
     history.observe_catalog(catalog, now=100)
     history.flush(now=200)
-    history.assign("E", "sum", "n:daq", "nestdaq/services/a/instances", moment(110))
-    history.assign("E", "all", "n:daq", "nestdaq/services/a", moment(110))
-    found = channel_readings(Readings(catalog), history.channels)
+    history.names.assign("sum", "n:daq", "nestdaq/services/a/instances", moment(110))
+    history.names.assign("all", "n:daq", "nestdaq/services/a", moment(110))
+    found = channel_readings(Readings(catalog), history.names.channels)
     assert len(found) == 4
-    for experiment, logical, part, device_id, key in found:
-        series = channel_series(experiment, logical, part, key)
-        assert [source[2:] for source in sources(series, history.channels)] == [(device_id, key)]
+    for logical, part, device_id, key in found:
+        series = channel_series(logical, part, key)
+        assert [source[2:] for source in sources(series, history.names.channels)] == [(device_id, key)]
 
 
 def test_graph_of_a_value_nobody_had_picked(nodes, tmp_path):  # noqa: F811
@@ -179,14 +153,14 @@ def test_graph_of_a_value_nobody_had_picked(nodes, tmp_path):  # noqa: F811
         return body["complete"] and body["series"][series]
     wait_for(lambda: (found := drawn(f"{device}/count")) and found[-1][1] > 0, 40)
     status, body = http("POST", node.url + "/api/devices/N:map/operations", {"operation": "assign", "parameters": {
-        "experiment_id": "E1", "logical_channel": "beam", "device_id": device, "item": "count",
+        "logical_channel": "beam", "device_id": device, "item": "count",
         "valid_from": "2026-01-01T00:00:00+09:00"}})
     assert status == 200, body
     names = http("GET", node.url + "/api/readings?channels=true")[1][0]
-    assert names["device_id"] == "channel" and {r["key"] for r in names["readings"]} == {"E1/beam/rate/rate", "E1/beam/count/count"}
+    assert names["device_id"] == "channel" and {r["key"] for r in names["readings"]} == {"beam/rate/rate", "beam/count/count"}
     assert all(r["device_id"] != "channel" for r in http("GET", node.url + "/api/readings")[1])
-    assert drawn("channel/E1/beam/count/count")
-    status, body = http("POST", node.url + "/api/devices/N:map/operations", {"operation": "move_start", "parameters": {
-        "experiment_id": "E1", "logical_channel": "beam", "valid_from": "2025-12-31T15:00:00+00:00",
+    assert drawn("channel/beam/count/count")
+    status, body = http("POST", node.url + "/api/devices/N:map/operations", {"operation": "change_channels", "parameters": {
+        "periods": [{"logical_channel": "beam", "valid_from": "2025-12-31T15:00:00+00:00"}],
         "new_valid_from": "2026-01-02T00:00:00+09:00"}})
     assert status == 200 and "2026-01-01T15:00:00+00:00" in str(body), body

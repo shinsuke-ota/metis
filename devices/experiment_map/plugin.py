@@ -1,13 +1,30 @@
-"""Name an experiment's channels: which recorded item each one stands for, and since when."""
+"""Name channels and experiments: which recorded item a name stands for since when, and when an experiment ran."""
 import asyncio
 import sqlite3
 from datetime import datetime
 
+from channel_names import KEEP
 from devices.base import BaseDevice
 
-FIELDS = {"items": ("device_id",),
-          "assign": ("experiment_id", "logical_channel", "device_id", "item", "valid_from"),
-          "move_start": ("experiment_id", "logical_channel", "valid_from", "new_valid_from")}
+
+def text(parameters, key):
+    value = parameters.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} を入力してください")
+    return value.strip()
+
+
+def moment(parameters, key, default=None):
+    """The time given for key; default when there is none. An explicit null is always None."""
+    value = parameters.get(key, default)
+    if value is None or value is default:
+        return value
+    if not isinstance(value, str):
+        raise ValueError(f"{key} は日時の文字列にしてください")
+    value = datetime.fromisoformat(value)
+    if value.tzinfo is None:
+        raise ValueError("日時にはタイムゾーンが必要です")
+    return value
 
 
 class ExperimentMapDevice(BaseDevice):
@@ -25,26 +42,31 @@ class ExperimentMapDevice(BaseDevice):
         history = self.history()
         if history is None:
             raise ValueError("このノードの設定画面で監視履歴の SQLite ファイルを指定してください")
+        names = history.names
         try:
-            if name == "list":
-                return await asyncio.to_thread(history.assignments)
-            if name not in FIELDS:
-                raise ValueError("未対応の操作です")
-            fields = []
-            for key in FIELDS[name]:
-                value = parameters.get(key)
-                if not isinstance(value, str) or not value.strip():
-                    raise ValueError(f"{key} を入力してください")
-                value = value.strip()
-                if key in ("valid_from", "new_valid_from"):
-                    value = datetime.fromisoformat(value)
-                    if value.tzinfo is None:
-                        raise ValueError("開始日時にはタイムゾーンが必要です")
-                fields.append(value)
             if name == "items":
-                return await asyncio.to_thread(history.items, *fields)
-            await asyncio.to_thread(history.assign if name == "assign" else history.move_start, *fields)
-            return await asyncio.to_thread(history.assignments)
+                return await asyncio.to_thread(names.items, text(parameters, "device_id"))
+            if name == "assign":
+                await asyncio.to_thread(names.assign, *(text(parameters, key) for key in (
+                    "logical_channel", "device_id", "item")), moment(parameters, "valid_from"))
+            elif name == "add_experiment":
+                await asyncio.to_thread(names.add_experiment, text(parameters, "experiment_id"),
+                                        moment(parameters, "valid_from"), moment(parameters, "valid_until"),
+                                        parameters.get("alone", True) is not False)
+            elif name in ("change_experiment", "change_channels"):
+                table, key = {"change_experiment": ("experiment", "experiment_id"),
+                              "change_channels": ("channel_map", "logical_channel")}[name]
+                periods = parameters.get("periods")
+                if not isinstance(periods, list) or not periods or not all(isinstance(one, dict) for one in periods):
+                    raise ValueError("変更する期間を指定してください")
+                start, end = moment(parameters, "new_valid_from", KEEP), moment(parameters, "new_valid_until", KEEP)
+                old = [(text(one, key), moment(one, "valid_from")) for one in periods]
+                if start is None or any(since is None for _, since in old):
+                    raise ValueError("開始日時を入力してください")
+                await asyncio.to_thread(names.change_periods, table, [(one, since, start, end) for one, since in old])
+            elif name != "list":
+                raise ValueError("未対応の操作です")
+            return await asyncio.to_thread(names.listing)
         except sqlite3.Error as error:
             raise ConnectionError("監視履歴の SQLite を読み書きできません") from error
 

@@ -103,7 +103,7 @@ export function createEditor({data, refresh, saved}) {
   const tick = (label, checked, onChange, type = 'checkbox', attrs = {}) => h('label', [
     h('input', {type, checked, onChange: event => onChange(event.target.checked), ...attrs}), label]);
 
-  const deviceName = id => id === 'channel' ? '実験チャンネル対応の呼び名' : id;
+  const deviceName = id => id === 'channel' ? 'チャンネル対応の呼び名' : id;
   function seriesField(item, picked) {
     const names = new Map(readings.value.flatMap(device => device.readings.map(reading =>
       [`${device.device_id}/${reading.key}`, device.device_id === 'channel' ? reading.label : `${device.device_id} ${reading.label}`])));

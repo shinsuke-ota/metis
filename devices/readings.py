@@ -126,25 +126,25 @@ def stored_key(item, kind):
     return None
 
 
-def channel_series(experiment, logical, part, key):
-    """The series ID of a value of an experiment's channel, which follows it from module to module.
+def channel_series(logical, part, key):
+    """The series ID of a value by the name of its channel, which follows it from module to module.
 
     It has the kind of the reading as well, because several can be worked out from the same items.
     """
-    return "/".join(["channel", item_name(experiment), item_name(logical), kind_of(key), *([part] if part else [])])
+    return "/".join(["channel", item_name(logical), kind_of(key), *([part] if part else [])])
 
 
 def sources(series, channels):
     """[(from, until, device ID, key)] a series is made of, in seconds; None is without limit.
 
-    channels: what ValueHistory.channels has. Most series are one reading: "<device ID>/<key>".
+    channels: what ChannelNames.channels has. Most series are one reading: "<device ID>/<key>".
     """
     device_id, _, key = series.partition("/")
     if device_id != "channel":
         return [(None, None, device_id, key)]
-    experiment, logical, kind, part = [*key.split("/", 3), "", "", ""][:4]
+    logical, kind, part = [*key.split("/", 2), "", ""][:3]
     found = []
-    for start, end, device_id, item in channels.get((item_part(experiment), item_part(logical)), []):
+    for start, end, device_id, item in channels.get(item_part(logical), []):
         key = stored_key(f"{item}/{part}" if part else item, kind)
         if key:
             found.append((start, end, device_id, key))
@@ -152,14 +152,14 @@ def sources(series, channels):
 
 
 def channel_readings(readings, channels):
-    """[(experiment, channel, part, device ID, key)] of what the channels stand for now."""
+    """[(channel, part, device ID, key)] of what the channels stand for now."""
     found = []
-    for (experiment, logical), periods in channels.items():
+    for logical, periods in channels.items():
         _, end, device_id, item = periods[-1]
         for key in readings.of(device_id) if end is None else ():
             for where in dict.fromkeys(place.item for place in stored(key)):
                 if where == item or where + "/value" == item:
-                    found.append((experiment, logical, "", device_id, key))
+                    found.append((logical, "", device_id, key))
                 elif where.startswith(item + "/") and stored_key(where, kind_of(key)) == key:
-                    found.append((experiment, logical, where[len(item) + 1:], device_id, key))
+                    found.append((logical, where[len(item) + 1:], device_id, key))
     return found

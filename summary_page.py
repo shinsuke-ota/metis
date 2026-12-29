@@ -166,15 +166,15 @@ class Summary:
 
     @staticmethod
     def channels(node):
-        return node.value_history.channels if node.value_history else {}
+        return node.value_history.names.channels if node.value_history else {}
 
     def channel_choices(self, node, readings):
-        """What a graph can show by the names of an experiment's channels, as /api/readings lists readings."""
+        """What a graph can show by the names of channels, as /api/readings lists readings."""
         choices = []
-        for experiment, logical, part, device_id, key in channel_readings(readings, self.channels(node)):
+        for logical, part, device_id, key in channel_readings(readings, self.channels(node)):
             label, unit, value = readings.of(device_id)[key]
-            choices.append({"key": channel_series(experiment, logical, part, key).partition("/")[2],
-                            "label": f"{logical}（{experiment}） {label}", "unit": unit, "value": value})
+            choices.append({"key": channel_series(logical, part, key).partition("/")[2],
+                            "label": f"{logical} {label}", "unit": unit, "value": value})
         return choices
 
     def graph_card(self, layout, node):

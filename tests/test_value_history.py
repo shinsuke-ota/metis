@@ -80,16 +80,16 @@ def test_a_channel_keeps_its_name_when_the_module_is_replaced(tmp_path):
     history.observe("n:hv", channels(120, 920), now=9)
     history.flush(now=10)
     with pytest.raises(ValueError):
-        history.assign("E1", "dc1", "n:hv", "hv/channels/2", moment(3))
-    history.assign("E1", "dc1", "n:hv", "hv/channels/1", moment(3))  # a group: must not include channel 10
+        history.names.assign("dc1", "n:hv", "hv/channels/2", moment(3))
+    history.names.assign("dc1", "n:hv", "hv/channels/1", moment(3))  # a group: must not include channel 10
     with pytest.raises(ValueError):
-        history.assign("E1", "dc1", "n:hv", "hv/channels/10/v", moment(3))
-    history.assign("E1", "dc1", "n:hv", "hv/channels/10/v", moment(7))
+        history.names.assign("dc1", "n:hv", "hv/channels/10/v", moment(3))
+    history.names.assign("dc1", "n:hv", "hv/channels/10/v", moment(7))
     assert rows(path, "SELECT part, at_ms, value FROM channel_log WHERE part != 'channel' ORDER BY at_ms") == [
         ("v", 3000, 100), ("v", 5000, 110), ("", 7000, 910), ("", 9000, 920)]
-    assert [(entry["item"], entry["valid_until"]) for entry in history.assignments()["assignments"]] == [
+    assert [(entry["item"], entry["valid_until"]) for entry in history.names.listing()["channels"]] == [
         ("hv/channels/1", "1970-01-01T00:00:07+00:00"), ("hv/channels/10/v", None)]
-    assert history.items("n:hv")["groups"] == ["hv", "hv/channels", "hv/channels/1", "hv/channels/10"]
+    assert history.names.items("n:hv")["groups"] == ["hv", "hv/channels", "hv/channels/1", "hv/channels/10"]
 
 
 def test_unwritable_file_keeps_values_then_starts_over(tmp_path, monkeypatch):
@@ -140,7 +140,7 @@ def test_parent_records_amaneq_and_rph034_of_its_children(nodes, tmp_path):  # n
         assert latest("H:rph034", "rph034/channels/4/label") == ""
         assert latest("H:rph034", "state") == "unknown"
         status, body = http("POST", parent.url + "/api/devices/P:map/operations", {"operation": "assign", "parameters": {
-            "experiment_id": "E1", "logical_channel": "beam", "device_id": "C:amaneq", "item": "amaneq/channels/31",
+            "logical_channel": "beam", "device_id": "C:amaneq", "item": "amaneq/channels/31",
             "valid_from": "2026-01-01T00:00:00+09:00"}})
         assert status == 200, body
         assert {part for part, in rows(path, "SELECT DISTINCT part FROM channel_log")} >= {"count", "channel"}

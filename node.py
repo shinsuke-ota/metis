@@ -887,7 +887,7 @@ async def get_summary(page: str = ""):
 
 @app.get("/api/readings")
 async def get_readings(channels: bool = False):
-    """Every number that a graph or a formula can use, by device; with channels those of experiments, for graphs."""
+    """Every number that a graph or a formula can use, by device; with channels also by their names, for graphs."""
     catalog = node.catalog()
     readings = Readings(catalog)
     names = node.summary.channel_choices(node, readings) if channels else []
@@ -906,7 +906,7 @@ async def get_trends(series: list[str] = Query(max_length=MAX_SERIES), span: int
     """
     now, history = time(), node.value_history
     parts = {name: [(start, end, f"{device_id}/{key}") for start, end, device_id, key
-                    in sources(name, history.channels if history else {})] for name in series}
+                    in sources(name, history.names.channels if history else {})] for name in series}
     names = {part[2] for found in parts.values() for part in found}
     recent = node.trends.snapshot(names)
 
