@@ -11,6 +11,7 @@ from . import driver
 # scaler latch-and-read must not interleave with other accesses to the same board, even when the board
 # is registered twice (e.g. once as the clock root, once for its scalers).
 BOARD_LOCKS = {}
+TICK = 1  # seconds between the node's calls of tick()
 XADC_INTERVAL = 10  # seconds between FPGA temperature and voltage reads
 
 
@@ -24,7 +25,7 @@ class AmaneqDevice(BaseDevice):
         self.host = ""
         self.mezzanine = "up"
         self.scaler_interval = 1
-        self.last_poll = None
+        self.next_poll = 0
         self.scaler_frames = {}
         self.firmware = None
         self.version = None
@@ -74,8 +75,13 @@ class AmaneqDevice(BaseDevice):
         return driver.MAIN_CHANNELS.get(self.firmware, 128)
 
     def tick(self):
+        # The node calls this about once a second, sometimes slightly early, so a read may start a little
+        # before it is due: waiting for the next call would skip a second.
+        now = monotonic()
         if (self.host and not self.busy() and (self.poll_task is None or self.poll_task.done())
-            and (self.last_poll is None or monotonic() - self.last_poll >= self.scaler_interval)):
+                and now >= self.next_poll - TICK / 4):
+            # Count from the due time to keep the average interval, but do not hurry to make up for lost time.
+            self.next_poll = max(self.next_poll, now - TICK / 2) + self.scaler_interval
             self.poll_task = asyncio.create_task(self.poll())
 
     def busy(self):
@@ -93,7 +99,6 @@ class AmaneqDevice(BaseDevice):
         async with self.lock, board_lock(self.host):
             if self.busy() or not self.host:
                 return
-            self.last_poll = monotonic()
             try:
                 await self.read_now()
             except ConnectionError:
@@ -279,7 +284,7 @@ class AmaneqDevice(BaseDevice):
                 if not isinstance(parameters["host"], str):
                     raise ValueError("IPv4 アドレスを指定してください")
                 self.restore_settings({**parameters, "scaler_interval": self.scaler_interval})
-                self.last_poll = None
+                self.next_poll = 0
                 self.scaler_frames = {}
                 self.previous.clear()
                 self.read_times.clear()
@@ -295,6 +300,7 @@ class AmaneqDevice(BaseDevice):
                 if type(seconds) not in (int, float) or not 1 <= seconds <= 60:
                     raise ValueError("更新周期は 1〜60 秒で指定してください")
                 self.scaler_interval = seconds
+                self.next_poll = min(self.next_poll, monotonic() + seconds)
                 return self.settings()
 
             if name == "read_scalers" and not parameters:
@@ -303,7 +309,7 @@ class AmaneqDevice(BaseDevice):
                 readings = await self.read_now()
                 if not readings:
                     raise ValueError("スケーラーを読める TDC ではありません")
-                self.last_poll = monotonic()
+                self.next_poll = monotonic() + self.scaler_interval
                 return {"header": {"status": 0, "message": f"success for {self.host}"},
                         "payload": self.legacy_scaler_payload(readings)}
 
