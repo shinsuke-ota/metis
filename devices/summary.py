@@ -15,6 +15,7 @@ received values. A plugin without this file is listed in a plain table.
 Everything returned is JSON drawn by static/summary.js, which knows blocks but no plugins.
 """
 import math
+import re
 
 SEVERITY = {"critical": 0, "unknown": 1, "warning": 2, "healthy": 3, "undefined": 4}
 
@@ -28,6 +29,20 @@ def number(value, digits=0, unit=""):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return "—"
     return f"{value:,.{digits}f}" + (f" {unit}" if unit else "")
+
+
+def engineering(value, unit=""):
+    """Four significant digits, with the prefix of a physical unit chosen by size: 12345 nA is 12.35 µA."""
+    if number(value) == "—":
+        return "—"
+    match = re.fullmatch(r"([pnuµμmkMG]?)(A|C|V|W|Hz)", unit)
+    if match and value:
+        prefixes = "pnµm kMG"
+        start = prefixes.index({"u": "µ", "μ": "µ", "": " "}.get(match[1], match[1]))
+        size = min(len(prefixes) - 1, max(0, start + math.floor(math.log10(abs(value)) / 3 + 1e-12)))
+        value, unit = value / 1000 ** (size - start), prefixes[size].strip() + match[2]
+    digits = max(0, 3 - math.floor(math.log10(abs(value)))) if value else 0
+    return number(value, min(digits, 6), unit)
 
 
 class Options:
@@ -47,13 +62,31 @@ class Options:
         return value if isinstance(value, int) else None
 
 
+    def span(self):
+        """Seconds that the graphs of the card cover."""
+        value = self.number("span")
+        return value if value in dict(SPANS) else SPANS[0][0]
+
+
 DEFAULTS = Options()
+SPANS = [(3600, "1 時間"), (600, "10 分"), (6 * 3600, "6 時間"), (86400, "24 時間"), (7 * 86400, "7 日")]
 
 
 def checks(key, label, choices):
     """A list of tick boxes, all ticked at first. choices: (value, label) pairs."""
     return {"type": "checks", "key": key, "label": label,
             "choices": [{"value": value, "label": text} for value, text in choices]}
+
+
+def select(key, label, choices):
+    """One of the choices, the first unless another is picked. choices: (value, label) pairs."""
+    return {"type": "select", "key": key, "label": label,
+            "choices": [{"value": value, "label": text} for value, text in choices]}
+
+
+def series_field(key, label):
+    """A list of readings, picked from every device that has devices/<name>/readings.py."""
+    return {"type": "series", "key": key, "label": label}
 
 
 def number_field(key, label, placeholder, maximum):
@@ -105,6 +138,16 @@ def table(columns, rows, hidden=()):
 def row(cells, device=None, link=False):
     return {"cells": cells, "stale": bool(device and not device["connected"]),
             "device_id": device["id"] if device and link else None}
+
+
+def graph(series, span):
+    """A graph over time. series: (ID, label, unit) triples, where the ID is "<device ID>/<reading key>".
+
+    Series with different units are drawn one below the other. The node records what a saved page
+    shows; see Summary.recorded().
+    """
+    return {"type": "graph", "span": span,
+            "series": [{"id": name, "label": label, "unit": unit} for name, label, unit in series]}
 
 
 def text(value):

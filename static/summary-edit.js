@@ -19,6 +19,8 @@ export function createEditor({data, refresh, saved}) {
   const pageIndex = ref(0);
   const selected = ref(null);
   const over = ref(null);
+  const readings = ref([]);  // what a graph can show, by device
+  const picking = ref('');  // the device whose readings are offered
   let original = '';
   let dragged = null;
 
@@ -55,6 +57,7 @@ export function createEditor({data, refresh, saved}) {
       if (!response.ok) throw new Error(await failure(response));
       draft.value = await response.json();
       original = JSON.stringify(draft.value);
+      readings.value = await fetch('/api/readings').then(r => r.ok ? r.json() : []);
       active.value = true;
       openPage(Math.max(0, draft.value.pages.findIndex(item => item.id === data.value.page.id)));
     } catch (error) { message.value = `編集を始められません：${error.message}`; }
@@ -100,8 +103,33 @@ export function createEditor({data, refresh, saved}) {
   const tick = (label, checked, onChange, type = 'checkbox', attrs = {}) => h('label', [
     h('input', {type, checked, onChange: event => onChange(event.target.checked), ...attrs}), label]);
 
+  function seriesField(item, picked) {
+    const names = new Map(readings.value.flatMap(device => device.readings.map(reading =>
+      [`${device.device_id}/${reading.key}`, `${device.device_id} ${reading.label}`])));
+    const device = readings.value.find(other => other.device_id === picking.value) ?? readings.value[0];
+    const set = value => editCard(target => { target.options[item.key] = value; });
+    return h('fieldset', [h('legend', `${item.label}（${picked.length} 個、24 個まで）`),
+      ...picked.map(id => h('div', {class: 'picked', key: id}, [h('span', names.get(id) ?? id),
+        button('外す', () => set(picked.filter(other => other !== id)), {'aria-label': `${names.get(id) ?? id} を外す`})])),
+      readings.value.length ? h('select', {'aria-label': '機器', value: device.device_id, onChange: event => { picking.value = event.target.value; }},
+        readings.value.map(other => h('option', {value: other.device_id}, other.device_id))) : h('p', {class: 'sub'}, 'グラフにできる値がありません'),
+      device ? h('select', {'aria-label': '値を追加', value: '', disabled: picked.length >= 24, onChange: event => {
+        const key = event.target.value;
+        event.target.value = '';
+        if (key) set([...picked, `${device.device_id}/${key}`]);
+      }}, [h('option', {value: ''}, '値を選んで追加'), ...device.readings.filter(r => !picked.includes(`${device.device_id}/${r.key}`))
+        .map(r => h('option', {value: r.key}, `${r.label}${r.unit ? `（${r.unit}）` : ''}`))]) : null,
+      h('p', {class: 'sub'}, '新しく選んだ値の記録は、保存したときから始まります。')]);
+  }
+
   function field(item, card) {
     const value = card.options[item.key];
+    if (item.type === 'series') return seriesField(item, value ?? []);
+    if (item.type === 'select') {
+      return h('label', {class: 'field'}, [h('span', item.label), h('select', {value: value ?? item.choices[0].value,
+        onChange: event => editCard(target => { target.options[item.key] = item.choices[event.target.selectedIndex].value; })},
+      item.choices.map(choice => h('option', {value: choice.value}, choice.label)))]);
+    }
     if (item.type === 'number') {
       return input(item.label, value ?? '', text => editCard(target => {
         const number = Math.min(item.max, Math.max(0, parseInt(text, 10)));

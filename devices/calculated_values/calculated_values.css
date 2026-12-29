@@ -1,0 +1,8 @@
+.calculated form { display: grid; gap: .5rem; max-width: 44rem; }
+.calculated form label { display: grid; gap: .2rem; }
+.calculated form label.tick { display: block; }
+.calculated .insert { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.calculated textarea, .calculated code { font-family: ui-monospace, monospace; }
+.calculated code { overflow-wrap: anywhere; }
+.calculated .value, .calculated .actions { white-space: nowrap; }
+.calculated .value small { white-space: normal; }

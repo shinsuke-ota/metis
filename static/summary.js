@@ -1,7 +1,8 @@
-// Draws /api/summary. Knows block types (facts, table, tiles, text) but no device types:
+// Draws /api/summary. Knows block types (facts, table, tiles, graph, text) but no device types:
 // what a card says is decided in devices/<name>/summary.py. Arranging pages is in summary-edit.js.
 import { createApp, h, onUnmounted, ref } from 'vue';
 import { createEditor } from './summary-edit.js';
+import { Graph } from './summary-graph.js';
 
 const NAMES = {critical: '異常', warning: '注意', unknown: '不明', healthy: '正常', undefined: '状態なし'};
 const ICONS = {
@@ -35,7 +36,9 @@ function cell(value) {
   if (value?.state) return stateMark(value.state, value.text);
   return value;
 }
+const drawGraph = (block, compact = false) => h(Graph, {series: block.series, span: block.span, compact});
 const blocks = {
+  graph: block => drawGraph(block),
   text: block => h('p', {class: 'sub'}, block.text),
   facts: (block, now) => h('div', {class: 'facts'}, block.items.map(item => h('dl', {'data-size': item.size}, [
     h('dt', item.label),
@@ -48,16 +51,17 @@ const blocks = {
         !i && row.device_id ? h('a', {href: deviceUrl(row.device_id), title: row.device_id}, value) : cell(value)))))),
   ])),
   tiles: block => h('div', {class: 'tiles'}, block.items.map(tile =>
-    h('div', {class: ['tile', {stale: tile.stale}], 'data-state': tile.status.state}, [
-      h('div', [h('b', tile.title), cell(tile.status)]),
+    h('div', {class: ['tile', {stale: tile.stale}], 'data-state': tile.status?.state}, [
+      h('div', [h('b', tile.title), tile.status ? cell(tile.status) : null]),
       h('span', {class: 'value'}, [tile.value, ' ', h('small', tile.unit)]),
       h('div', {class: 'sub'}, tile.notes.map(note => h('span', note))),
+      tile.graph ? drawGraph(tile.graph, true) : null,
     ]))),
 };
 const drawCard = (card, now, attrs = {}) => h('section', {class: 'card', 'data-width': card.width, ...attrs}, [
   h('header', [h('h2', card.title), card.blocks.some(b => b.rows?.some(r => r.device_id)) || !card.device_id
     ? h('span', {class: 'sub'}, card.subtitle)
-    : h('a', {class: 'sub', href: deviceUrl(card.device_id)}, card.subtitle), stateMark(card.state)]),
+    : h('a', {class: 'sub', href: deviceUrl(card.device_id)}, card.subtitle), card.state ? stateMark(card.state) : null]),
   ...card.blocks.map(block => blocks[block.type]?.(block, now)),
 ]);
 

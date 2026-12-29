@@ -1,0 +1,148 @@
+{
+  "plugin_id": "calculated_values",
+  "version": "0.1.0",
+  "title": "計算値",
+  "entry": "calculated_values.js",
+  "operations": {
+    "save_value": {
+      "description": "計算値を追加、または同じ ID のものを置き換え",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "英小文字・数字・_ の名前。式の中でもこの名前で使う",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "maxLength": 40
+          },
+          "label": {
+            "type": "string",
+            "description": "表示名",
+            "maxLength": 60
+          },
+          "unit": {
+            "type": "string",
+            "description": "単位",
+            "maxLength": 20
+          },
+          "expr": {
+            "type": "string",
+            "description": "式。例：rate('TDC:tdc1', 3) + rate('TDC:tdc1', 5)",
+            "maxLength": 2000
+          },
+          "integral": {
+            "type": "boolean",
+            "description": "式の値を時間で積算する"
+          },
+          "while_expr": {
+            "type": "string",
+            "description": "積算する条件の式（空ならいつも積算）",
+            "maxLength": 2000
+          },
+          "reset_expr": {
+            "type": "string",
+            "description": "この式の値が変わると 0 から数え直す（例：ラン番号）",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "id",
+          "expr"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "delete_value": {
+      "description": "計算値を削除",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "英小文字・数字・_ の名前。式の中でもこの名前で使う",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "maxLength": 40
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "reset_integral": {
+      "description": "積算値を 0 から数え直す",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "英小文字・数字・_ の名前。式の中でもこの名前で使う",
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "maxLength": 40
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "add_beam_current": {
+      "description": "BIC1000C のビーム電流、レンジ、積算電荷を追加",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "信号を数えている AMANEQ の ID"
+          },
+          "range_channels": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 127
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "レンジ信号 0〜3 の ch"
+          },
+          "rate_channel": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127,
+            "description": "CI Rate の ch"
+          },
+          "nestdaq": {
+            "type": "string",
+            "description": "ランごとに積算するときの NestDAQ の ID"
+          }
+        },
+        "required": [
+          "device_id",
+          "range_channels",
+          "rate_channel"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "try_formula": {
+      "description": "式を登録せずに、今の値で計算してみる",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "expr": {
+            "type": "string",
+            "description": "式。例：rate('TDC:tdc1', 3) + rate('TDC:tdc1', 5)",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "expr"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}
