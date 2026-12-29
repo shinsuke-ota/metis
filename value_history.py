@@ -305,7 +305,8 @@ class ValueHistory:
             db.executemany("INSERT OR REPLACE INTO value_history (series, at_ms, value) VALUES (?, ?, ?)",
                            sorted(((self.series[device_id, item], at, value)
                                    for (device_id, item, at), value in self.rows.items()), key=lambda row: row[:2]))
-            db.executemany("""INSERT INTO read_period VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET
+            db.executemany("""INSERT INTO read_period VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (device_id, read_group, from_ms) DO UPDATE SET
                 until_ms = max(until_ms, excluded.until_ms), interval_ms = excluded.interval_ms""",
                 [(*period, *reached) for period, reached in self.periods.items()])
             if self.saved_session is not None and self.saved_session != self.session:
