@@ -60,7 +60,8 @@ export const Graph = defineComponent({
         failed.value = true;
         console.error('Trends unavailable', error);
       }
-      if (!stopped) timer = setTimeout(load, Math.min(30000, Math.max(2000, props.span * 1000 / 360)));
+      // While older values are still being read, the next request goes on with them.
+      if (!stopped) timer = setTimeout(load, data.value?.complete === false && !failed.value ? 500 : Math.min(30000, Math.max(2000, props.span * 1000 / 360)));
     }
     watch(key, () => { data.value = null; load(); });
     onMounted(() => {
@@ -77,7 +78,7 @@ export const Graph = defineComponent({
       const lines = list.map((series, i) => ({...series, color: COLORS[i], points: data.value.series[series.id] ?? []}));
       const all = lines.flatMap(line => line.points).filter(Boolean);
       if (!all.length) {
-        return h('p', {class: 'sub', key: index}, `${props.compact ? '' : `${list.map(s => s.label).join('、')}：`}記録はまだありません`);
+        return h('p', {class: 'sub', key: index}, `${props.compact ? '' : `${list.map(s => s.label).join('、')}：`}${data.value.complete ? '記録はまだありません' : '記録を読み込んでいます'}`);
       }
       let low = Math.min(...all.map(p => p[2])), high = Math.max(...all.map(p => p[3]));
       const scale = scaleFor(unit, Math.max(Math.abs(low), Math.abs(high)));
@@ -144,6 +145,7 @@ export const Graph = defineComponent({
       }
       return h('div', {class: ['graph', {compact: props.compact}], ref: root}, [
         failed.value ? h('p', {class: 'sub'}, 'グラフの値を読み込めません') : null,
+        data.value?.complete === false && !props.compact ? h('p', {class: 'sub'}, '監視履歴から過去の値を読み込んでいます') : null,
         ...(data.value ? plots.map(([list, unit], index) => plot(list, unit, index)) : [])]);
     };
   },

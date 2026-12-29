@@ -72,6 +72,15 @@ def list_names(entries):
     return None
 
 
+def item_name(part):
+    """One name as it is written between the slashes of an item."""
+    return part.replace("%", "%25").replace("/", "%2F")
+
+
+def item_part(name):
+    return name.replace("%2F", "/").replace("%25", "%")
+
+
 def flatten(value, path="", found=None):
     """{item: number, text or None}. Lists without a stable name per entry become JSON text."""
     found = {} if found is None else found
@@ -82,8 +91,7 @@ def flatten(value, path="", found=None):
         entries = value.items() if isinstance(value, dict) and value else None
     if entries is not None:
         for name, entry in entries:
-            name = str(name)
-            part = name.replace("%", "%25").replace("/", "%2F")
+            part = item_name(str(name))
             item = f"{path}/{part}" if path else part
             flatten(entry, item, found)
     elif isinstance(value, bool):
@@ -121,10 +129,12 @@ class ValueHistory:
         self.rows = {}  # (device, item, at) -> value, not yet written
         self.series = {}
         self.session = None
-        self.until = None
+        self.until = None  # how far the file goes, in ms
         self.lock = Lock()
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript(SCHEMA)
+            self.until = db.execute("SELECT max(until_ms) FROM value_session").fetchone()[0]
+        self.channels = self.read_channels()
 
     def observe(self, device_id, values, part="monitors", now=None):
         """values: a dict, or None when the device can no longer be seen."""
@@ -195,9 +205,57 @@ class ValueHistory:
                                    for (device_id, item, at), value in self.rows.items()), key=lambda row: row[:2]))
             db.execute("""INSERT INTO value_session (started_ms, until_ms) VALUES (?, ?)
                 ON CONFLICT (started_ms) DO UPDATE SET until_ms = excluded.until_ms""", (self.session, until))
-        self.rows = {}
+        self.rows, self.until = {}, until
+
+    # ----- the past of single values -----
+
+    def past(self, device_id, items, start, end):
+        """[(from, until, {item: value})] of the items and what is below them, in seconds and in order.
+
+        Times without a record are left out, and so is everything when none of the items is known.
+        """
+        start, end = round(start * 1000), round(end * 1000)
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            names = {}
+            for item in items:
+                names.update(db.execute("""SELECT series, item FROM value_series
+                    WHERE device_id = ? AND (item = ? OR (item > ? AND item < ?))""",
+                    (device_id, item, item + "/", item + "0")))
+            sessions = db.execute("""SELECT started_ms, until_ms FROM value_session
+                WHERE started_ms < ? AND until_ms > ? ORDER BY started_ms""", (end, start)).fetchall() if names else []
+            found = []
+            for started, until in sessions:
+                since, until = max(start, started), min(end, until)
+                changes = []
+                for series, item in names.items():
+                    first = db.execute("""SELECT max(at_ms) FROM value_history
+                        WHERE series = ? AND at_ms BETWEEN ? AND ?""", (series, started, since)).fetchone()[0]
+                    changes += [(max(at, since), item, value) for at, value in db.execute(
+                        "SELECT at_ms, value FROM value_history WHERE series = ? AND at_ms >= ? AND at_ms < ?",
+                        (series, since if first is None else first, until))]
+                changes.sort(key=lambda change: change[0])
+                values = {}
+                for index, (at, item, value) in enumerate(changes):
+                    if value is None:
+                        values.pop(item, None)
+                    else:
+                        values[item] = value
+                    after = changes[index + 1][0] if index + 1 < len(changes) else until
+                    if after > at and values:
+                        found.append((at / 1000, after / 1000, dict(values)))
+        return found
 
     # ----- names of an experiment's channels -----
+
+    def read_channels(self):
+        """{(experiment, channel): [(from, until or None, device, item)]}, times in seconds."""
+        channels = {}
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            for experiment, logical, device, item, start, end in db.execute("""SELECT experiment_id, logical_channel,
+                    device_id, item, from_ms, until_ms FROM channel_assignment ORDER BY from_ms"""):
+                channels.setdefault((experiment, logical), []).append(
+                    (start / 1000, None if end is None else end / 1000, device, item))
+        return channels
 
     def assignments(self):
         with closing(sqlite3.connect(self.path, timeout=5)) as db:
@@ -237,3 +295,4 @@ class ValueHistory:
                         (start, experiment, logical, old_start))
             db.execute("INSERT INTO channel_assignment VALUES (?, ?, ?, ?, ?, NULL)",
                        (experiment, logical, device_id, item, start))
+        self.channels = self.read_channels()

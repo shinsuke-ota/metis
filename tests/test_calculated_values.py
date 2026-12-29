@@ -180,22 +180,25 @@ def test_definitions_are_checked():
     assert [entry["id"] for entry in device.definitions] == ["a", "b"]
 
 
+S = [(None, None, "s")]
+
+
 def test_trends_keep_gaps_and_survive_a_restart(tmp_path):
     trends = Trends(tmp_path / "t.sqlite3")
     for second in range(600):
         trends.record({"s": float(second)} if not 200 <= second < 300 else {}, 10000 + second)
     trends.flush(10600)
-    recent = trends.snapshot(["s"])["s"]
-    points = trends.points("s", recent, 600, 10600)
+    recent = trends.snapshot(["s"])
+    points = trends.points(S, recent, 600, 10600)
     assert points.count(None) == 1 and points[0][1] == 0.5 and points[-1][3] == 599
     trends.finish(10600)
     again = Trends(tmp_path / "t.sqlite3")
     for span in (600, 86400):
-        points = again.points("s", [], span, 10610)
+        points = again.points(S, {"s": []}, span, 10610)
         assert points.count(None) == 1 and points[-1][3] == 599
         assert min(point[2] for point in points if point) <= 10
-    assert trends.points("s", trends.snapshot(["s"])["s"], 86400, 10600)[-1][3] == 599
-    assert again.points("other", [], 600, 10610) == []
+    assert trends.points(S, trends.snapshot(["s"]), 86400, 10600)[-1][3] == 599
+    assert again.points([(None, None, "other")], {"other": []}, 600, 10610) == []
 
 
 def test_calculated_values_on_a_node(tmp_path):

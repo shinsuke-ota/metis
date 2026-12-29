@@ -9,7 +9,7 @@ import logging
 from collections import Counter
 from time import time
 
-from devices.readings import Readings, Unavailable
+from devices.readings import Readings, Unavailable, channel_readings, channel_series, sources
 from devices.registry import PLUGINS
 from devices.summary import (SPANS, Options, card, device_cell, graph, row, select, series_field, state_cell, table, text,
                              worst)
@@ -156,17 +156,35 @@ class Summary:
             if info["plugin"].get("plugin_id") == "calculated_values":
                 wanted.update(f"{device_id}/{key}" for key in readings.of(device_id))
         for name in wanted:
-            device_id, _, key = name.partition("/")
-            try:
-                values[name] = readings.value(device_id, key)
-            except Unavailable:
-                pass
+            for _, end, device_id, key in sources(name, self.channels(node))[-1:]:
+                try:
+                    if end is None:
+                        values[f"{device_id}/{key}"] = readings.value(device_id, key)
+                except Unavailable:
+                    pass
         return values
+
+    @staticmethod
+    def channels(node):
+        return node.value_history.channels if node.value_history else {}
+
+    def channel_choices(self, node, readings):
+        """What a graph can show by the names of an experiment's channels, as /api/readings lists readings."""
+        choices = []
+        for experiment, logical, part, device_id, key in channel_readings(readings, self.channels(node)):
+            label, unit, value = readings.of(device_id)[key]
+            choices.append({"key": channel_series(experiment, logical, part).partition("/")[2],
+                            "label": f"{logical}（{experiment}） {label}", "unit": unit, "value": value})
+        return choices
 
     def graph_card(self, layout, node):
         catalog = node.catalog()
         readings, series = Readings(catalog), []
+        channels = {f"channel/{item['key']}": (item["label"], item["unit"])
+                    for item in self.channel_choices(node, readings)}
         for name in self.graph_series(layout):
+            if name in channels:
+                self.known_series[name] = channels[name]
             device_id, _, key = name.partition("/")
             found = readings.of(device_id).get(key)
             if found:
