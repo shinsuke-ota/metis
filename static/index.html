@@ -64,10 +64,20 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 .rph-mode button[role=switch]{display:flex;align-items:center;width:2.75rem;height:1.5rem;padding:.15rem;border-radius:1rem}
 .rph-mode button[aria-checked=true]{justify-content:flex-end;border-color:var(--accent)}
 .rph-mode button span{width:1.1rem;height:1.1rem;border-radius:50%;background:currentColor}
+.rph-control{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-block:.8rem}
+.rph-control .rph-kill-state{margin-left:1rem}
+.rph-control [data-kill=true]{color:var(--fault)}
+.hv-panel .rph-control .rph-kill{background:#b3261e;color:#fff}
+.rph-control strong{font-size:1.1rem}
+.rph-panel input.rph-value{width:4.6rem}
+.rph-panel form{gap:.35rem}
+.rph-panel tbody th{max-width:9rem;overflow:hidden;text-overflow:ellipsis}
+.rph-panel tbody tr>:first-child,.rph-panel thead th:first-child{position:sticky;left:0;z-index:1;background:var(--raised)}
+.rph-present{display:inline-block;min-width:2.5rem}
 .rph-scroll{overflow:auto;border:1px solid var(--line);border-radius:.55rem}
 .rph-panel table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
 .rph-panel thead{background:var(--raised)}
-.rph-panel th,.rph-panel td{padding:.55rem .7rem;border-bottom:1px solid var(--line)}
+.rph-panel th,.rph-panel td{padding:.55rem .5rem;border-bottom:1px solid var(--line)}
 .rph-panel tr:last-child td,.rph-panel tbody tr:last-child th{border-bottom:0}
 .rph-panel .rph-number{text-align:right;font-variant-numeric:tabular-nums}
 .rph-panel .rph-measured{font-weight:700}
