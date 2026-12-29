@@ -15,7 +15,7 @@
       "channels": {"type": "object", "propertyNames": {"pattern": "^[1-4]$"}, "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {
         "label": {"description": "表示名", "type": "string", "maxLength": 100},
         "set_voltage": {"description": "設定電圧（V）", "type": "integer", "readOnly": true},
-        "current_limit": {"description": "電流制限（mA）", "type": "integer", "readOnly": true}
+        "current_limit": {"description": "電流制限（µA）", "type": "integer", "readOnly": true}
       }}}
     }}},
     "set_label": {"description": "チャンネル表示名を設定", "parameters": {"type": "object", "properties": {"channel": {"type": "integer", "minimum": 1, "maximum": 4}, "label": {"type": "string", "maxLength": 100}}, "required": ["channel", "label"]}},

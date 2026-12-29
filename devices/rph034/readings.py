@@ -1,10 +1,10 @@
 from units import from_base
 
-ITEMS = (("voltage", "測定電圧", "V"), ("current", "測定電流", "mA"), ("set_voltage", "設定電圧", "V"))
+ITEMS = (("voltage", "測定電圧", "V"), ("current", "測定電流", "µA"), ("set_voltage", "設定電圧", "V"))
 STORED = {f"{key}:{{}}": (f"rph034/channels/{{}}/{key}", lambda values, unit=unit: from_base(values.get(""), unit))
           for key, _, unit in ITEMS}
 UNITS = {f"rph034/channels/{{}}/{key}": unit
-         for key, unit in (*((key, unit) for key, _, unit in ITEMS), ("current_limit", "mA"))}
+         for key, unit in (*((key, unit) for key, _, unit in ITEMS), ("current_limit", "µA"))}
 
 
 def readings(monitors):

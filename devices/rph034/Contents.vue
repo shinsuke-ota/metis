@@ -107,8 +107,8 @@ function toggleTheme() {
         <thead>
           <tr v-if="detail"><th scope="col">チャンネル</th><th scope="col">表示名</th><th scope="col">出力</th></tr>
           <tr v-else><th scope="col">表示名</th><th scope="col">電圧設定（V）</th>
-            <th scope="col">電圧実測（V）</th><th scope="col">電流上限（mA）</th>
-            <th scope="col">電流実測（mA）</th><th scope="col">出力</th><th scope="col">操作</th></tr>
+            <th scope="col">電圧実測（V）</th><th scope="col">電流上限（µA）</th>
+            <th scope="col">電流実測（µA）</th><th scope="col">出力</th><th scope="col">操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="row in channels" :key="row.channel" :data-state="!online || row.output == null ? 'unknown' : row.output ? 'on' : 'off'">

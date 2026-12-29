@@ -112,8 +112,8 @@ const z = ["data-theme"], G = { class: "hv-toolbar" }, J = { class: "hv-actions"
               e("th", { scope: "col" }, "表示名", -1),
               e("th", { scope: "col" }, "電圧設定（V）", -1),
               e("th", { scope: "col" }, "電圧実測（V）", -1),
-              e("th", { scope: "col" }, "電流上限（mA）", -1),
-              e("th", { scope: "col" }, "電流実測（mA）", -1),
+              e("th", { scope: "col" }, "電流上限（µA）", -1),
+              e("th", { scope: "col" }, "電流実測（µA）", -1),
               e("th", { scope: "col" }, "出力", -1),
               e("th", { scope: "col" }, "操作", -1)
             ])]))

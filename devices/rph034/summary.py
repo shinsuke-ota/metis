@@ -30,7 +30,7 @@ def cards(devices, chosen=DEFAULTS):
                             device, link=first))
     return [card("高電圧 RPH-034", devices, [
         table(["機器", "チャンネル", ("set", ">設定電圧（V）"), ("voltage", ">測定電圧（V）"),
-               ("current", ">測定電流（mA）"), "状態"], rows, chosen.hidden("columns"))])]
+               ("current", ">測定電流（µA）"), "状態"], rows, chosen.hidden("columns"))])]
 
 
 def problems(device):
