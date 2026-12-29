@@ -83,11 +83,10 @@ async function write(row, field) {
 }
 
 const setpoints = () => channels.value.map(row => `${rowName(row)}：${row.set_voltage ?? '不明'} V`).join('\n');
-function setRemote(value) {
-  const question = value
-    ? `リモート操作を ON にしますか？\n現在の設定電圧\n${setpoints()}`
-    : `リモート操作を OFF にしますか？\n出力中の電圧がどうなるかは、実機で確かめてください。\n${setpoints()}`;
-  if (window.confirm(question)) run('set_remote', { value }, `リモート操作を ${value ? 'ON' : 'OFF'} にしました。`);
+function remoteOn() {
+  if (window.confirm(`リモート操作を ON にしますか？\n現在の設定電圧\n${setpoints()}`)) {
+    run('set_remote', { value: true }, 'リモート操作を ON にしました。');
+  }
 }
 const kill = () => run('kill', {}, '全チャンネルを KILL しました。');
 function releaseKill() {
@@ -140,8 +139,7 @@ function toggleTheme() {
     <p v-if="online && control.error" class="hv-status" role="status">{{ control.error }}</p>
     <div class="rph-control" role="group" aria-label="全チャンネルの操作">
       <span>リモート操作 <strong>{{ remoteText }}</strong></span>
-      <button type="button" :disabled="!canSend || !online || control.remote === 1" @click="setRemote(true)">ON にする</button>
-      <button type="button" :disabled="!canSend || control.remote === 0" @click="setRemote(false)">OFF にする</button>
+      <button type="button" :disabled="!canSend || !online || control.remote === 1" @click="remoteOn">ON にする</button>
       <span class="rph-kill-state" :data-kill="control.kill > 0">KILL <strong>{{ killText }}</strong></span>
       <button type="button" class="rph-kill" :disabled="!canSend" @click="kill">全チャンネル KILL</button>
       <button type="button" :disabled="!canWrite || !control.kill" @click="releaseKill">KILL 解除</button>
