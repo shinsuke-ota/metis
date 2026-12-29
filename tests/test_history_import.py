@@ -249,6 +249,7 @@ def test_units():
         assert units.base(unit) == expected
     assert units.convert("values/items/x/previous/value", 3, "nC") == (3e-9, "C")
     assert units.beside("values/items/x/previous/value") == "values/items/x/unit"
+    assert units.convert("rph034/channels/1/current", 12) == (0.012, "A")
     assert units.from_base(1.5e-9, "nA") == pytest.approx(1.5)
     assert units.convert("something/else", 3) == (3, "")
 

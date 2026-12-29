@@ -1,5 +1,5 @@
 """RPH-034 high voltage on the summary page: one card with a row per channel."""
-from devices.summary import DEFAULTS, card, checks, device_cell, number, row, table, text
+from devices.summary import DEFAULTS, card, checks, device_cell, number, row, table
 
 ORDER = 40
 
@@ -29,9 +29,8 @@ def cards(devices, chosen=DEFAULTS):
                              number(channel.get("current")), device_cell(device) if first else ""],
                             device, link=first))
     return [card("高電圧 RPH-034", devices, [
-        table(["機器", "チャンネル", ("set", ">設定電圧"), ("voltage", ">測定電圧"),
-               ("current", ">測定電流"), "状態"], rows, chosen.hidden("columns")),
-        text("電圧と電流は機器の生値です")])]
+        table(["機器", "チャンネル", ("set", ">設定電圧（V）"), ("voltage", ">測定電圧（V）"),
+               ("current", ">測定電流（mA）"), "状態"], rows, chosen.hidden("columns"))])]
 
 
 def problems(device):

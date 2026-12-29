@@ -1,11 +1,16 @@
-STORED = {f"{key}:{{}}": f"rph034/channels/{{}}/{key}" for key in ("voltage", "current", "set_voltage")}
+from units import from_base
+
+ITEMS = (("voltage", "測定電圧", "V"), ("current", "測定電流", "mA"), ("set_voltage", "設定電圧", "V"))
+STORED = {f"{key}:{{}}": (f"rph034/channels/{{}}/{key}", lambda values, unit=unit: from_base(values.get(""), unit))
+          for key, _, unit in ITEMS}
+UNITS = {f"rph034/channels/{{}}/{key}": unit
+         for key, unit in (*((key, unit) for key, _, unit in ITEMS), ("current_limit", "mA"))}
 
 
 def readings(monitors):
-    """Voltages and currents are the raw values of the device, so they have no unit."""
     found = {}
     for channel in (monitors.get("rph034") or {}).get("channels") or []:
         name = channel.get("label") or f"CH {channel['channel']}"
-        for key, label in (("voltage", "測定電圧"), ("current", "測定電流"), ("set_voltage", "設定電圧")):
-            found[f"{key}:{channel['channel']}"] = (f"{name} {label}（生値）", "", channel.get(key))
+        for key, label, unit in ITEMS:
+            found[f"{key}:{channel['channel']}"] = (f"{name} {label}", unit, channel.get(key))
     return found
