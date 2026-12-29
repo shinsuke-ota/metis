@@ -76,6 +76,15 @@ def flatten(value, path="", found=None):
     return found
 
 
+def snapshot(values):
+    """A copy that stays as it is when a plugin goes on changing its own dicts and lists."""
+    if isinstance(values, dict):
+        return {key: snapshot(value) if isinstance(value, (dict, list)) else value for key, value in values.items()}
+    if isinstance(values, list):
+        return [snapshot(value) if isinstance(value, (dict, list)) else value for value in values]
+    return values
+
+
 class ValueHistory:
     def __init__(self, path):
         self.path = path
@@ -96,10 +105,10 @@ class ValueHistory:
         if values is None:
             if self.queued.pop(key, None) is None:
                 return
-        elif key in self.queued and (self.queued[key] is values or self.queued[key] == values):
+        elif key in self.queued and self.queued[key] == values:
             return
         else:
-            self.queued[key] = values
+            values = self.queued[key] = snapshot(values)
         self.waiting.append((key, values, int((time() if now is None else now) * 1000)))
 
     def observe_catalog(self, catalog, now=None):

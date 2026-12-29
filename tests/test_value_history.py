@@ -52,6 +52,17 @@ def test_changes_disappearance_and_sessions(tmp_path):
     assert rows(path, "SELECT * FROM value_session") == [(1000, 7000), (100000, 101000)]
 
 
+def test_values_changed_in_place_before_the_flush(tmp_path):
+    path = tmp_path / "h.sqlite3"
+    history, values = ValueHistory(path), {"hooks": {"pre_start": "old"}, "list": [{"name": "x", "v": 1}]}
+    history.observe("n:d", values, now=1)
+    values["hooks"]["pre_start"], values["list"][0]["v"] = "new", 2
+    history.observe("n:d", values, now=2)
+    history.flush(now=3)
+    assert [row[1:] for row in rows(path) if row[1] != "list/x/name"] == [
+        ("hooks/pre_start", 1000, "old"), ("list/x/v", 1000, 1), ("hooks/pre_start", 2000, "new"), ("list/x/v", 2000, 2)]
+
+
 def test_unwritable_file_keeps_values_then_starts_over(tmp_path, monkeypatch):
     path = tmp_path / "h.sqlite3"
     history = ValueHistory(path)
