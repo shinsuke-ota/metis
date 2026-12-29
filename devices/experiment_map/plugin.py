@@ -2,7 +2,8 @@
 import asyncio
 from datetime import datetime
 
-from channel_names import KEEP
+import operation_log
+from channel_names import KEEP, ms
 from devices.base import BaseDevice
 from history_store import DatabaseError
 
@@ -31,9 +32,13 @@ class ExperimentMapDevice(BaseDevice):
     def __init__(self):
         super().__init__(__file__)
         self.history = lambda: None
+        self.device_id = ""
 
     def bind_value_history(self, provider):
         self.history = provider
+
+    def observe(self, catalog, own_id):
+        self.device_id = own_id
 
     def monitors(self):
         return {}
@@ -53,17 +58,27 @@ class ExperimentMapDevice(BaseDevice):
                 await asyncio.to_thread(names.add_experiment, text(parameters, "experiment_id"),
                                         moment(parameters, "valid_from"), moment(parameters, "valid_until"),
                                         parameters.get("alone", True) is not False)
-            elif name in ("change_experiment", "change_channels"):
-                table, key = {"change_experiment": ("experiment", "experiment_id"),
-                              "change_channels": ("channel_map", "logical_channel")}[name]
+            elif name in ("change_experiment", "change_channels", "delete_experiment", "delete_channels"):
+                table, key = ("experiment", "experiment_id") if name.endswith("experiment") else (
+                    "channel_map", "logical_channel")
                 periods = parameters.get("periods")
                 if not isinstance(periods, list) or not periods or not all(isinstance(one, dict) for one in periods):
-                    raise ValueError("変更する期間を指定してください")
-                start, end = moment(parameters, "new_valid_from", KEEP), moment(parameters, "new_valid_until", KEEP)
+                    raise ValueError("期間を指定してください")
+                remove = name.startswith("delete")
+                start, end = (KEEP, KEEP) if remove else (
+                    moment(parameters, "new_valid_from", KEEP), moment(parameters, "new_valid_until", KEEP))
                 old = [(text(one, key), moment(one, "valid_from")) for one in periods]
                 if start is None or any(since is None for _, since in old):
                     raise ValueError("開始日時を入力してください")
-                await asyncio.to_thread(names.change_periods, table, [(one, since, start, end) for one, since in old])
+                before = await asyncio.to_thread(names.listing) if remove else {}
+                await asyncio.to_thread(names.change_periods, table, [(one, since, start, end) for one, since in old],
+                                        remove)
+                if remove:  # in full, whatever the request told of them, so that they can be registered again
+                    gone = [row for row in before["experiments" if table == "experiment" else "channels"]
+                            if (row[key], ms(datetime.fromisoformat(row["valid_from"]))) in
+                            [(one, ms(since)) for one, since in old]]
+                    await asyncio.to_thread(operation_log.record, "action", self.device_id or "experiment_map",
+                                            name, {"deleted": gone})
             elif name != "list":
                 raise ValueError("未対応の操作です")
             return await asyncio.to_thread(names.listing)
