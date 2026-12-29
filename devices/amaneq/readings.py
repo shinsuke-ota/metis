@@ -1,5 +1,6 @@
 STORED = {"temperature:{}": "amaneq/xadc/{}/temperature", "rate:{}": "amaneq/channels/{}/rate",
           "count:{}": "amaneq/channels/{}/count"}
+UNITS = {"amaneq/xadc/{}/temperature": "℃", "amaneq/channels/{}/rate": "Hz"}
 
 
 def readings(monitors):

@@ -8,9 +8,12 @@ import pytest
 
 import history_import
 import node
+import units
+from devices.readings import stored
 from history_store import DAY, HistoryStore
 from tests.histories import open_history
 from tests.test_history_store import NOW, query, target  # noqa: F401
+from trends import means
 from value_history import ValueHistory
 
 START = NOW * 1000 - 5 * 3_600_000
@@ -133,7 +136,7 @@ def test_samples_and_minutes_of_the_present_form(tmp_path, target):  # noqa: F81
     old = now - 40 * DAY
     recent = now - 10 * DAY
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("INSERT INTO series VALUES (1, 'n:d', 'v', '', 'series')")
+        db.execute("INSERT INTO series VALUES (1, 'n:d', 'v', '', 'series', '')")
         db.executemany("INSERT INTO sample VALUES (1, ?, ?)", [(recent + 1000 * second, second) for second in range(60)])
         db.executemany("INSERT INTO sample_1m VALUES (1, ?, ?, ?, ?, 60)", [(old, 5, 1, 9), (recent, 29.5, 0, 59)])
     history = ValueHistory(HistoryStore(target, tmp_path / "w"), str(path))
@@ -171,6 +174,83 @@ def test_names_in_both_databases(tmp_path, target):  # noqa: F811
     assert names.listing()["experiments"][0]["valid_until"] == moment(NOW + 10).isoformat()
     assert [row[:2] for row in seconds(history.past("n:d", ["b/count"], NOW, NOW + 3))][0][0] == (NOW * 1000 - START) / 1000
     history.close()
+
+
+def iseg(value, unit):
+    return {"iseg": {"online": True, "modules": [{"line": "0", "address": "1", "channels": {
+        "3": {"Status.currentMeasure": {"value": str(value), "unit": unit}}}}]}}
+
+
+ISEG = "iseg/modules/0:1/channels/3/Status.currentMeasure"
+SERIES = {ISEG + "/value": "series"}
+
+
+def test_numbers_are_kept_in_units_without_a_prefix(tmp_path, target):  # noqa: F811
+    history = ValueHistory(HistoryStore(target, tmp_path / "w"))
+    for second, value in enumerate((iseg(900, "nA"), iseg(1.5, "uA"), iseg(1.5, "uA"), iseg(2, "odd"), iseg("x", "A"))):
+        history.observe("n:d", value, now=NOW + second, read_at={"": (NOW + second) * 1000}, kinds=SERIES)
+    mb = {"nestdaq": {"online": True, "services": [{"service": "a", "instances": [{"instance": "a-0", "mb_in": 2.5}]}]}}
+    history.observe("n:q", mb, now=NOW, read_at={"": NOW * 1000})
+    history.flush(now=NOW + 5)
+    assert query(target, "SELECT value, unit FROM sample_log WHERE device_id = 'n:d' ORDER BY at_ms") == [
+        (9e-7, "A"), (1.5e-6, "A"), (1.5e-6, "A"), (2, "odd")]
+    assert query(target, "SELECT value, unit FROM sample_log WHERE device_id = 'n:q'") == [(2.5e6, "B/s")]
+    past = history.past("n:d", [ISEG + "/value"], NOW, NOW + 5)
+    assert [list(values.values()) for _, _, values in past] == [[9e-7], [1.5e-6], [2], ["x"]]
+    assert means(history.past("n:q", ["nestdaq"], NOW, NOW + 5), stored("mb_in:a"))[0][1] == 2.5
+    history.close()
+
+
+def without_units(path):
+    """As the file was before there were units."""
+    with closing(sqlite3.connect(path)) as db:
+        for name, in db.execute("SELECT name FROM sqlite_master WHERE type = 'view'").fetchall():
+            db.execute(f"DROP VIEW {name}")
+        db.executescript("""CREATE TABLE other (series INTEGER PRIMARY KEY, device_id TEXT NOT NULL, item TEXT NOT NULL,
+                read_group TEXT NOT NULL, kind TEXT NOT NULL, UNIQUE (device_id, item));
+            INSERT INTO other SELECT series, device_id, item, read_group, kind FROM series;
+            DROP TABLE series; ALTER TABLE other RENAME TO series;""")
+
+
+def test_files_without_units(tmp_path, target, monkeypatch):  # noqa: F811
+    path, base = tmp_path / "source.sqlite3", NOW - 60 * 86400
+    history = open_history(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(units, "rule", lambda item: None)
+        for start in (base, NOW):
+            for second, value in enumerate((iseg(900, "nA"), iseg(800, "nA"), iseg(1.5, "uA"))):
+                at = start + 60 * second
+                history.observe("n:d", value, now=at, read_at={"": at * 1000}, kinds=SERIES)
+        history.flush(now=NOW + 180)
+        history.store.tidied = 0
+        history.close()
+    without_units(path)
+    expected = [[9e-7], [8e-7], [1.5e-6]]
+    # The file itself goes on, and its old rows are converted when they are read.
+    history = open_history(path)
+    history.flush(now=NOW + 180)
+    assert [list(v.values()) for _, _, v in history.past("n:d", [ISEG + "/value"], NOW, NOW + 180)] == expected
+    history.close()
+    without_units(path)
+    other = ValueHistory(HistoryStore(target, tmp_path / "w"), str(path))
+    finish(other)
+    other.store.until = (NOW + 180) * 1000
+    assert [list(v.values()) for _, _, v in other.past("n:d", [ISEG + "/value"], NOW, NOW + 180)] == expected
+    assert query(target, "SELECT DISTINCT unit FROM sample_log") == [("A",)]
+    assert query(target, "SELECT mean, unit FROM minute_log WHERE at_ms < %d ORDER BY at_ms" % (NOW * 1000 - 40 * DAY)) == [
+        (mean, "A") for mean, in expected]
+    other.close()
+
+
+def test_units():
+    for unit, expected in {"nA": (-9, "A"), "kV": (3, "V"), "MB/s": (6, "B/s"), "m": (0, "m"), "mm": (-3, "m"), "℃": (0, "℃"),
+                           "min": (0, "min"), "kg": (0, "kg"), "MeV": (6, "eV"), "Pa": (0, "Pa"), "hPa": (2, "Pa"),
+                           "ppm": (0, "ppm"), "%": (0, "%"), "µA": (-6, "A"), "": (0, "")}.items():
+        assert units.base(unit) == expected
+    assert units.convert("values/items/x/previous/value", 3, "nC") == (3e-9, "C")
+    assert units.beside("values/items/x/previous/value") == "values/items/x/unit"
+    assert units.from_base(1.5e-9, "nA") == pytest.approx(1.5)
+    assert units.convert("something/else", 3) == (3, "")
 
 
 def test_settings_with_two_places_become_one(tmp_path, monkeypatch):

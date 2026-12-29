@@ -25,6 +25,7 @@ from channel_names import ChannelNames
 from history_import import Importer
 from history_store import Batch, group_of
 from operation_log import redact
+from units import Past, beside, convert_all
 
 LOG = logging.getLogger(__name__)
 SHORTEST_GAP = 10_000  # ms without a reading before a period ends, or three times the usual interval
@@ -149,6 +150,7 @@ class ValueHistory:
         self.kinds = {}  # (device, part) -> {path: kind} as its plugin gave them
         self.known_kinds = {}  # device -> ({path: kind}, {item: kind} looked up already)
         self.switches = {}  # (device, part) -> items that are true or false
+        self.units = {}  # (device, part) -> {item: unit} of those that have one
         self.numbers = {}  # (device, part) -> {item: number} written at every reading
         self.queued = {}  # (device, part) -> what was last handed over
         self.waiting = []  # observations not yet taken apart
@@ -222,7 +224,8 @@ class ValueHistory:
         """One observation, taken apart into rows."""
         switches = set()
         try:
-            current = {} if values is None or values is SAME else flatten(redact(values), switches=switches)
+            current, units = convert_all({} if values is None or values is SAME else
+                                         flatten(redact(values), switches=switches))
         except Exception:  # one odd plugin must not stop the others from being recorded
             LOG.exception("Could not take the values of %s apart", key[0])
             return
@@ -239,6 +242,9 @@ class ValueHistory:
                 self.known_kinds[key[0]] = kinds, {}
                 self.numbers.pop(key, None)
             current = {item: value for item, value in current.items() if self.kind(key, item) != "off"}
+        said = self.units.get(key, {})
+        if values is not SAME:
+            self.units[key] = units
         if started:
             self.repeat(key[0], started, but=None if values is SAME else key[1])
         self.read_again(key[0], advanced, current if values is not SAME and key[1] == "monitors" else {})
@@ -249,6 +255,9 @@ class ValueHistory:
                    if before.get(item) != value
                    or value is not None and (renewed or group_of(item, groups) in started)}
         changed.update(dict.fromkeys(before.keys() - current.keys()))
+        changed.update((item, value) for item, value in current.items()
+                       if value is not None and units.get(item) != said.get(item))
+        units.update((item, said[item]) for item, value in changed.items() if value is None and item in said)
         self.switches[key] = switches
         self.put(key, changed)
         self.last[key] = {item: value for item, value in current.items() if value is not None}
@@ -276,7 +285,7 @@ class ValueHistory:
         for item, number in numbers.items():
             group = group_of(item, self.groups[device_id])
             if group in advanced and (not current or current.get(item) == last.get(item)):
-                self.batch.series[device_id, item] = group, "series"
+                self.place((device_id, "monitors"), item, group, "series")
                 self.batch.samples[device_id, item, self.readings[device_id, group].until] = number
 
     def read(self, device_id, read_at):
@@ -326,17 +335,26 @@ class ValueHistory:
                 times[group] = self.moment(device_id, part, group)
             self.row(key, item, group, value, times[group])
 
+    def place(self, key, item, group, kind):
+        """Name the series the next row of an item belongs to."""
+        place = group, kind, self.units.get(key, {}).get(item, "")
+        known = self.batch.series.get((key[0], item))
+        if known is not None and known[2] != place[2]:  # another unit: another series, so another batch
+            self.store.add(self.batch)
+            self.batch = Batch()
+        self.batch.series[key[0], item] = place
+
     def row(self, key, item, group, value, at):
         numbers = self.numbers.setdefault(key, {})
         number = None if key[0] in self.untimed else \
             reading_of(value, self.kind(key, item), item in self.switches.get(key, ()))
         if number is not None:
             numbers[item] = number
-            self.batch.series[key[0], item] = group, "series"
+            self.place(key, item, group, "series")
             self.batch.samples[key[0], item, at] = number
         else:  # a series only gets this row when it is gone, and stays one
             was_number = numbers.pop(item, None) is not None and value is None
-            self.batch.series[key[0], item] = group, "series" if was_number else "change"
+            self.place(key, item, group, "series" if was_number else "change")
             self.batch.changes[key[0], item, at] = value
 
     def moment(self, device_id, part, group):
@@ -368,13 +386,15 @@ class ValueHistory:
         """[(from, until, {item: value})] of the items and what is below them, in seconds and in order.
 
         Times without a record are left out, and so is everything when none of the items is known.
+        Numbers are in units without a prefix.
         """
         start, end = round(start * 1000), round(end * 1000)
         events = []  # (when, item, value or None)
         with self.store.session() as run:
             names = {}
             for item in items:
-                names.update(run("""SELECT series, item FROM series WHERE device_id = ?
+                names.update((series, (item, unit)) for series, item, unit in run("""SELECT series, item, unit
+                    FROM series WHERE device_id = ?
                     AND (item = ? OR substr(item, 1, length(CAST(? AS text)) + 1) = CAST(? AS text) || '/')""",
                     (device_id, item, item, item)))
             periods = {}
@@ -383,7 +403,7 @@ class ValueHistory:
                     (device_id, end)) if names else ():
                 periods.setdefault(group, []).append((since, until, interval))
             stops = {}  # the groups of an item -> when it was no longer read
-            for series, item in names.items():
+            for series, (item, unit) in names.items():
                 groups = tuple(sorted((group for group in periods if group_of(item, (group,)) is not None),
                                       key=len, reverse=True))
                 if groups not in stops:
@@ -398,7 +418,13 @@ class ValueHistory:
                         ORDER BY at_ms DESC LIMIT 1""", (series, since, start))
                     rows += run(f"SELECT {columns} FROM {table} WHERE series = ? AND at_ms >= ? AND at_ms < ?",
                                 (series, start, end))
-                    events += [(at, item, number if text is None else text) for at, number, text in rows]
+                    if unit or not rows:
+                        events += [(at, item, number if text is None else text) for at, number, text in rows]
+                        continue
+                    past = Past(item, run("""SELECT at_ms, text FROM change JOIN series USING (series)
+                        WHERE device_id = ? AND item = ? AND at_ms < ? ORDER BY at_ms""",
+                        (device_id, beside(item), end)) if beside(item) else ())
+                    events += [(at, item, past(at, number if text is None else text)[0]) for at, number, text in rows]
         events.sort(key=lambda event: event[0])
         found, values = [], {}
         for index, (at, item, value) in enumerate(events):

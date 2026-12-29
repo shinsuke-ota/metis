@@ -2,7 +2,8 @@
 
 Both have the same tables, with times in ms since the epoch:
 
-  series       number, device, item, group of items read together, and kind
+  series       number, device, item, group of items read together, kind, and unit; numbers are in units
+               without a prefix (units.py), and an item whose unit changes gets another series
   sample       one row per reading of a number (kind "series"), kept for KEEP_DAYS
   sample_1m    mean, lowest and highest value and number of readings per minute, kept
   change       values that are written when they change (kind "change"); both columns NULL: gone
@@ -38,7 +39,7 @@ BOTH = """(SELECT e.experiment_id, m.logical_channel, m.device_id, m.item,
     FROM experiment e JOIN channel_map m ON (e.until_ms IS NULL OR m.from_ms < e.until_ms)
         AND (m.until_ms IS NULL OR e.from_ms < m.until_ms))"""
 # part is the rest of the item's name when the channel stands for a group of items ("" otherwise).
-NAMED = """SELECT {columns}, substr(s.item, length(a.item) + 2) AS part, {values}, s.device_id, s.item
+NAMED = """SELECT {columns}, substr(s.item, length(a.item) + 2) AS part, {values}, s.unit, s.device_id, s.item
     FROM {periods} a JOIN series s ON s.device_id = a.device_id
         AND (s.item = a.item OR substr(s.item, 1, length(a.item) + 1) = a.item || '/')
     JOIN {table} h ON h.series = s.series AND (a.until_ms IS NULL OR h.at_ms < a.until_ms) AND h.at_ms >= {start}"""
@@ -56,12 +57,12 @@ def views(at, minutes):
     def readable(moment):
         return f"{moment} AS at_ms, {at.format(moment)} AS at"
     found = {
-        "sample_log": "SELECT device_id, item, at_ms, value FROM sample JOIN series USING (series)",
-        "minute_log": f"SELECT device_id, item, at_ms, mean, low, high, reads FROM {minutes} m JOIN series USING (series)",
-        "change_log": "SELECT device_id, item, at_ms, number, text FROM change JOIN series USING (series)",
-        "value_log": f"""SELECT device_id, item, {readable("h.at_ms")}, value AS number, CAST(NULL AS text) AS text
+        "sample_log": "SELECT device_id, item, at_ms, value, unit FROM sample JOIN series USING (series)",
+        "minute_log": f"SELECT device_id, item, at_ms, mean, low, high, reads, unit FROM {minutes} m JOIN series USING (series)",
+        "change_log": "SELECT device_id, item, at_ms, number, text, unit FROM change JOIN series USING (series)",
+        "value_log": f"""SELECT device_id, item, {readable("h.at_ms")}, value AS number, CAST(NULL AS text) AS text, unit
             FROM sample h JOIN series USING (series)
-            UNION ALL SELECT device_id, item, {readable("h.at_ms")}, number, text FROM change h JOIN series USING (series)"""}
+            UNION ALL SELECT device_id, item, {readable("h.at_ms")}, number, text, unit FROM change h JOIN series USING (series)"""}
     for name, columns, periods in (("channel", "a.logical_channel", "channel_map"),
                                    ("experiment", "a.experiment_id, a.logical_channel", BOTH)):
         def named(table, values, start="a.from_ms"):
@@ -119,7 +120,7 @@ class Batch:
     """What is written together."""
 
     def __init__(self):
-        self.series = {}  # (device, item) -> (group, kind)
+        self.series = {}  # (device, item) -> (group, kind, unit)
         self.samples = {}  # (device, item, at) -> number
         self.changes = {}  # (device, item, at) -> number, text or None
         self.periods = {}  # (device, group, from) -> (until, interval)
@@ -141,7 +142,7 @@ class Batch:
         batch = cls()
         series, samples, changes, periods, *until = json.loads(zlib.decompress(data))
         batch.until = until[0] if until else None
-        batch.series = {(row[0], row[1]): (row[2], row[3]) for row in series}
+        batch.series = {(row[0], row[1]): (row[2], row[3], row[4] if len(row) > 4 else "") for row in series}
         batch.samples = {tuple(row[:3]): row[3] for row in samples}
         batch.changes = {tuple(row[:3]): row[3] for row in changes}
         batch.periods = {tuple(row[:3]): (row[3], row[4]) for row in periods}
@@ -161,7 +162,7 @@ class SqliteDatabase:
     SCHEMA = """
 CREATE TABLE IF NOT EXISTS series (
     series INTEGER PRIMARY KEY, device_id TEXT NOT NULL, item TEXT NOT NULL, read_group TEXT NOT NULL,
-    kind TEXT NOT NULL, UNIQUE (device_id, item)
+    kind TEXT NOT NULL, unit TEXT NOT NULL DEFAULT '', UNIQUE (device_id, item, unit)
 );
 CREATE TABLE IF NOT EXISTS sample (
     series INTEGER NOT NULL, at_ms INTEGER NOT NULL, value REAL NOT NULL, PRIMARY KEY (series, at_ms)
@@ -185,15 +186,25 @@ CREATE TABLE IF NOT EXISTS channel_map (
     item TEXT NOT NULL, PRIMARY KEY (logical_channel, from_ms)
 );
 CREATE TABLE IF NOT EXISTS history_import (source TEXT PRIMARY KEY, position TEXT NOT NULL, finished INTEGER NOT NULL);
-""" + "".join(f"DROP VIEW IF EXISTS {name}; CREATE VIEW {name} AS {select};\n" for name, select in views(
-        "strftime('%Y-%m-%dT%H:%M:%fZ', ({}) / 1000.0, 'unixepoch')", "sample_1m").items())
+"""
+    VIEWS = views("strftime('%Y-%m-%dT%H:%M:%fZ', ({}) / 1000.0, 'unixepoch')", "sample_1m")
+    # Files from before there were units: the rows written so far have none.
+    ADD_UNITS = """
+ALTER TABLE series RENAME TO series_without_unit;
+CREATE TABLE series (
+    series INTEGER PRIMARY KEY, device_id TEXT NOT NULL, item TEXT NOT NULL, read_group TEXT NOT NULL,
+    kind TEXT NOT NULL, unit TEXT NOT NULL DEFAULT '', UNIQUE (device_id, item, unit)
+);
+INSERT INTO series SELECT series, device_id, item, read_group, kind, '' FROM series_without_unit;
+DROP TABLE series_without_unit;
+"""
     MINUTES = """INSERT OR {} INTO sample_1m (series, at_ms, mean, low, high, reads)
         SELECT series, at_ms / 60000 * 60000, avg(value), min(value), max(value), count(*) FROM sample"""
 
     def __init__(self, path):
         self.path = path
         self.db = None
-        self.known = {}  # (device, item) -> (series, group, kind)
+        self.known = {}  # (device, item) -> (series, group, kind, unit)
         self.touched = set()  # (series, minute) to be summed up
         self.tidied = 0
         self.made = False  # whether the tables are known to be there
@@ -213,7 +224,11 @@ CREATE TABLE IF NOT EXISTS history_import (source TEXT PRIMARY KEY, position TEX
         try:
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("PRAGMA synchronous = NORMAL")
-            db.executescript("BEGIN IMMEDIATE;" + self.SCHEMA + "COMMIT;")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(series)")}
+            db.executescript("BEGIN IMMEDIATE;" + "".join(f"DROP VIEW IF EXISTS {name};" for name in self.VIEWS)
+                             + (self.ADD_UNITS if columns and "unit" not in columns else "") + self.SCHEMA
+                             + "".join(f"CREATE VIEW {name} AS {select};" for name, select in self.VIEWS.items())
+                             + "COMMIT;")
             with db:  # minutes that were not finished when the node stopped
                 for series, last in db.execute("""SELECT series, (SELECT max(at_ms) FROM sample_1m m
                         WHERE m.series = s.series) FROM series s""").fetchall():
@@ -229,18 +244,18 @@ CREATE TABLE IF NOT EXISTS history_import (source TEXT PRIMARY KEY, position TEX
         if db is not None:
             db.close()
 
-    def number(self, key, group, kind):
+    def number(self, key, group, kind, unit):
         known = self.known.get(key)
+        if known is None or known[3] != unit:
+            known = self.db.execute("""SELECT series, read_group, kind, unit FROM series
+                WHERE device_id = ? AND item = ? AND unit = ?""", (*key, unit)).fetchone()
         if known is None:
-            known = self.db.execute("SELECT series, read_group, kind FROM series WHERE device_id = ? AND item = ?",
-                                    key).fetchone()
-        if known is None:
-            self.db.execute("INSERT INTO series (device_id, item, read_group, kind) VALUES (?, ?, ?, ?)",
-                            (*key, group, kind))
-            known = (self.db.execute("SELECT last_insert_rowid()").fetchone()[0], group, kind)
-        elif known[1:] != (group, kind):
+            self.db.execute("INSERT INTO series (device_id, item, read_group, kind, unit) VALUES (?, ?, ?, ?, ?)",
+                            (*key, group, kind, unit))
+            known = (self.db.execute("SELECT last_insert_rowid()").fetchone()[0], group, kind, unit)
+        elif known[1:3] != (group, kind):
             self.db.execute("UPDATE series SET read_group = ?, kind = ? WHERE series = ?", (group, kind, known[0]))
-            known = known[0], group, kind
+            known = known[0], group, kind, unit
         self.known[key] = known
         return known[0]
 
@@ -288,8 +303,11 @@ class PostgresDatabase:
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 CREATE TABLE IF NOT EXISTS series (
     series integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY, device_id text NOT NULL, item text NOT NULL,
-    read_group text NOT NULL, kind text NOT NULL, UNIQUE (device_id, item)
+    read_group text NOT NULL, kind text NOT NULL, unit text NOT NULL DEFAULT ''
 );
+ALTER TABLE series ADD COLUMN IF NOT EXISTS unit text NOT NULL DEFAULT '';
+ALTER TABLE series DROP CONSTRAINT IF EXISTS series_device_id_item_key;
+CREATE UNIQUE INDEX IF NOT EXISTS series_key ON series (device_id, item, unit);
 CREATE TABLE IF NOT EXISTS change (
     series integer NOT NULL, at_ms bigint NOT NULL, number double precision, text text, PRIMARY KEY (series, at_ms)
 );
@@ -329,7 +347,7 @@ CREATE TABLE IF NOT EXISTS channel_map (
     item text NOT NULL, PRIMARY KEY (logical_channel, from_ms)
 );
 CREATE TABLE IF NOT EXISTS history_import (source text PRIMARY KEY, position text NOT NULL, finished integer NOT NULL);
-""" + "".join(f"CREATE OR REPLACE VIEW {name} AS {select};\n" for name, select in views(
+""" + "".join(f"DROP VIEW IF EXISTS {name};\nCREATE VIEW {name} AS {select};\n" for name, select in views(
         "to_timestamp(({}) / 1000.0)", "all_minutes").items())
 
     def __init__(self, target):
@@ -360,7 +378,8 @@ CREATE TABLE IF NOT EXISTS history_import (source text PRIMARY KEY, position tex
         db = self.connect(autocommit=True)
         try:
             # The last statement of the schema makes this view, so with it the schema is complete.
-            if db.execute("SELECT to_regclass('experiment_minute_log')").fetchone()[0] is None:
+            if not db.execute("""SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('experiment_minute_log')
+                    AND attname = 'unit'""").fetchone():
                 for statement in self.SCHEMA.split(";\n"):
                     if statement.strip():
                         db.execute(statement)
@@ -378,15 +397,16 @@ CREATE TABLE IF NOT EXISTS history_import (source text PRIMARY KEY, position tex
         new = {key: place for key, place in series.items() if self.known.get(key, (None,))[1:] != place}
         if new:
             columns = [list(column) for column in zip(*((*key, *place) for key, place in new.items()))]
-            self.db.execute("""UPDATE series s SET read_group = n.read_group, kind = n.kind
-                FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) n (device_id, item, read_group, kind)
-                WHERE s.device_id = n.device_id AND s.item = n.item""", columns)
-            self.db.execute("""INSERT INTO series (device_id, item, read_group, kind)
-                SELECT * FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) n (device_id, item, read_group, kind)
-                WHERE NOT EXISTS (SELECT 1 FROM series s WHERE s.device_id = n.device_id AND s.item = n.item)
+            rows = """unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::text[])
+                n (device_id, item, read_group, kind, unit)"""
+            self.db.execute(f"""UPDATE series s SET read_group = n.read_group, kind = n.kind FROM {rows}
+                WHERE s.device_id = n.device_id AND s.item = n.item AND s.unit = n.unit""", columns)
+            self.db.execute(f"""INSERT INTO series (device_id, item, read_group, kind, unit) SELECT * FROM {rows}
+                WHERE NOT EXISTS (SELECT 1 FROM series s
+                    WHERE s.device_id = n.device_id AND s.item = n.item AND s.unit = n.unit)
                 ON CONFLICT DO NOTHING""", columns)
-            for device, item, number in self.db.execute("""SELECT device_id, item, series FROM series
-                    JOIN unnest(%s::text[], %s::text[]) n (device_id, item) USING (device_id, item)""", columns[:2]):
+            for device, item, number in self.db.execute(f"""SELECT device_id, item, s.series FROM series s
+                    JOIN {rows} USING (device_id, item, unit)""", columns):
                 self.known[device, item] = number, *new[device, item]
         return self.known
 

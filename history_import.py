@@ -9,6 +9,8 @@ how far it is, so it goes on after a restart as well. Doing a part twice does no
 
 The older form does not say when a number was read, only when it changed. So its numbers become rows
 of "change", which say the same, rather than readings nobody made.
+
+Numbers without a unit get the one their plugin says, see units.py.
 """
 import json
 import logging
@@ -19,6 +21,7 @@ from time import monotonic, time
 
 from channel_names import from_assignments
 from history_store import DAY, HOUR, KEEP_DAYS, LOOK_BACK, MINUTE, Batch, DatabaseError, group_of, is_postgres
+from units import Past, beside
 
 LOG = logging.getLogger(__name__)
 ROWS = 20_000  # written together
@@ -108,44 +111,58 @@ class Importer:
             if position == [0, 0, -1]:
                 self.write(self.periods(db, there, older, copy=bool(name)), name, position)
             yield True
-            # [(kind of work, series in the file, device, item, group or None, kind)]
-            units = [("value_history", *row, None, "change") for row in db.execute(
+            # [(kind of work, series in the file, device, item, group or None, kind, unit)]
+            work = [("value_history", *row, None, "change", "") for row in db.execute(
                 "SELECT series, device_id, item FROM value_series ORDER BY series")] if older else []
             if newer:
-                series = db.execute("SELECT series, device_id, item, read_group, kind FROM series ORDER BY series").fetchall()
-                units += [(table, *row) for table in ("change", "sample", "sample_1m") for row in series]
+                unit = "unit" if any(row[1] == "unit" for row in db.execute("PRAGMA table_info(series)")) else "''"
+                series = db.execute(f"""SELECT series, device_id, item, read_group, kind, {unit}
+                    FROM series ORDER BY series""").fetchall()
+                work += [(table, *row) for table in ("change", "sample", "sample_1m") for row in series]
             groups = {}
             if "read_period" in there:
                 for device, group in db.execute("SELECT DISTINCT device_id, read_group FROM read_period"):
                     groups.setdefault(device, set()).add(group)
             groups = {device: tuple(found | {""}) for device, found in groups.items()}
             start = int(time() * 1000) // MINUTE * MINUTE - KEEP_SAMPLES
-            total = len(units)
+            total = len(work)
             batch, rows = Batch(), 0
-            for index, (table, series, device, item, group, kind) in enumerate(units):
+            for index, (table, series, device, item, group, kind, unit) in enumerate(work):
                 self.state = {"file": path, "done": index, "total": total, "error": ""}
                 if index < position[0]:
                     continue
                 last = position[1] if index == position[0] else -2**62
                 if group is None:
                     group = group_of(item, groups.get(device, ("",)))
-                place, first = self.known(device, item, group, kind, table == "value_history")
+                first = self.first(device, item) if table == "value_history" else None
+                past = None if unit else Past(item, self.said(db, device, beside(item), older, newer))
+                places = {}  # unit -> place
                 while True:
                     found = self.rows(db, table, series, last, first, start)
-                    if found:
-                        batch.series[device, item] = place
-                        rows += len(found)
-                        last = found[-1][0]
-                        for at, *values in found:
-                            key = device, item, at
-                            if table == "value_history":
-                                batch.changes[key] = values[0]
-                            elif table == "change":
-                                batch.changes[key] = values[0] if values[1] is None else values[1]
-                            elif table == "sample":
-                                batch.samples[key] = values[0]
-                            else:
-                                batch.minutes[key] = tuple(values)
+                    for at, *values in found:
+                        if table == "change":
+                            values = [values[0] if values[1] is None else values[1]]
+                        reads, now_unit = values[3:], unit
+                        if past:
+                            # A minute has the time it began, which may be before its first reading.
+                            converted = [past(at + (MINUTE - 1 if reads else 0), value) for value in values[:3]]
+                            values = [value for value, _ in converted]
+                            # Where it is gone it has no unit of its own.
+                            now_unit = converted[0][1] if values[0] is not None else batch.series.get(
+                                (device, item), (None, None, ""))[2]
+                        if now_unit not in places:
+                            places[now_unit] = self.known(device, item, group, kind, now_unit)
+                        if batch.series.setdefault((device, item), places[now_unit])[2] != now_unit:
+                            self.write(batch, name, [index, last, 0])
+                            batch, rows = Batch(), 0
+                            batch.series[device, item] = places[now_unit]
+                        key, last, rows = (device, item, at), at, rows + 1
+                        if table in ("value_history", "change"):
+                            batch.changes[key] = values[0]
+                        elif table == "sample":
+                            batch.samples[key] = values[0]
+                        else:
+                            batch.minutes[key] = (*values[:3], *reads)
                     if rows >= ROWS:
                         self.write(batch, name, [index, last, 0])
                         batch, rows = Batch(), 0
@@ -166,14 +183,30 @@ class Importer:
             self.state = {"file": path, "done": total, "total": total, "error": ""}
             LOG.info("Took over the history in %s", path)
 
-    def known(self, device, item, group, kind, first):
-        """((group, kind), time of its first reading, if asked for) as they are in the database already."""
+    def known(self, device, item, group, kind, unit):
+        """(group, kind, unit) as they are in the database already."""
         with self.store.session() as run:
-            found = run("SELECT series, read_group, kind FROM series WHERE device_id = ? AND item = ?", (device, item))
-            if not found:
-                return (group, kind), None
-            return tuple(found[0][1:]), run("SELECT min(at_ms) FROM sample WHERE series = ?",
-                                            (found[0][0],))[0][0] if first else None
+            found = run("SELECT read_group, kind FROM series WHERE device_id = ? AND item = ? AND unit = ?",
+                        (device, item, unit))
+        return (*(found[0] if found else (group, kind)), unit)
+
+    def first(self, device, item):
+        """The time of its first reading in the database, or None."""
+        with self.store.session() as run:
+            return run("SELECT min(at_ms) FROM sample JOIN series USING (series) WHERE device_id = ? AND item = ?",
+                       (device, item))[0][0]
+
+    @staticmethod
+    def said(db, device, item, older, newer):
+        """[(at, unit)] as the item with the unit said it."""
+        found = []
+        if item and older:
+            found += db.execute("""SELECT at_ms, value FROM value_history JOIN value_series USING (series)
+                WHERE device_id = ? AND item = ?""", (device, item)).fetchall()
+        if item and newer:
+            found += db.execute("""SELECT at_ms, text FROM change JOIN series USING (series)
+                WHERE device_id = ? AND item = ?""", (device, item)).fetchall()
+        return sorted(found, key=lambda row: row[0])
 
     def rows(self, db, table, series, last, first, start):
         """The next rows of a series after last.

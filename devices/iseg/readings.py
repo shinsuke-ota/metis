@@ -3,9 +3,9 @@ from .summary import quantity
 ITEMS = (("voltage", "測定電圧", "Status.voltageMeasure", "V"), ("current", "測定電流", "Status.currentMeasure", "A"),
          ("set_voltage", "設定電圧", "Control.voltageSet", "V"))
 ONLINE = "iseg/online"
-STORED = {f"{key}:{{}}/{{}}/{{}}": (f"iseg/modules/{{}}:{{}}/channels/{{}}/{item}",
-                                 lambda values, unit=unit: quantity({"item": values}, "item", unit))
-          for key, _, item, unit in ITEMS}
+STORED = {f"{key}:{{}}/{{}}/{{}}": (f"iseg/modules/{{}}:{{}}/channels/{{}}/{item}", lambda values: values.get("value"))
+          for key, _, item, _ in ITEMS}
+UNITS = {"iseg/modules/{}:{}/channels/{}/{}/value": "./unit"}
 
 
 def readings(monitors):

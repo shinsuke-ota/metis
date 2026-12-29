@@ -134,7 +134,7 @@ def test_minutes(history, target):
     assert query(target, sql) == expected
     see(history, 1000, board(0))
     late = Batch()
-    late.series["n:d", "b/count"] = "b/count", "series"
+    late.series["n:d", "b/count"] = "b/count", "series", ""
     late.samples["n:d", "b/count", ms(61) + 500] = 1000.0
     history.store.add(late)
     history.store.tidied = 0
@@ -151,7 +151,7 @@ def test_minutes_of_samples_that_waited_for_days(target, tmp_path):
     old = NOW * 1000 - 10 * history_store.DAY
     for part in range(2):  # the second batch belongs to the same minute
         batch = Batch()
-        batch.series["d", "v"] = "", "series"
+        batch.series["d", "v"] = "", "series", ""
         batch.samples = {("d", "v", old + 1000 * (part * 30 + second)): float(second) for second in range(30)}
         store.add(batch)
     store.flush()
@@ -175,7 +175,7 @@ def test_waiting_values_stay_with_their_destination(tmp_path, monkeypatch):
 def test_old_samples_go_and_minutes_stay_in_sqlite(tmp_path):
     path = str(tmp_path / "s.sqlite3")
     store, batch, old = HistoryStore(path, tmp_path / "w"), Batch(), int(time.time() * 1000) - 32 * history_store.DAY
-    batch.series["d", "v"] = "", "series"
+    batch.series["d", "v"] = "", "series", ""
     batch.samples = {("d", "v", old): 1.0, ("d", "v", old + 32 * history_store.DAY): 2.0}
     store.database.open()
     store.database.write(batch)
@@ -205,7 +205,7 @@ def test_nothing_is_lost_while_the_database_is_away(history, target, tmp_path, m
     again = HistoryStore(target, tmp_path / "waiting.sqlite3")
     assert again.status()["waiting"] == 12
     batch = Batch()
-    batch.series["n:d", "b/count"] = "b/count", "series"
+    batch.series["n:d", "b/count"] = "b/count", "series", ""
     batch.samples["n:d", "b/count", ms(12)] = 12.0
     again.add(batch)
     again.flush()

@@ -8,7 +8,9 @@ formula. A value that cannot be told now is None; a device that cannot be read r
 To show the past of its readings from the monitor history as well, the module says where they are:
 ``STORED = {"rate:{}": "amaneq/channels/{}/rate"}``, or ``(item, function)`` when the number has to be
 worked out from ``{rest of the item's name: value}`` of what the history has at and below that item.
-``ONLINE`` may name an item that is 0 while the values are old.
+``ONLINE`` may name an item that is 0 while the values are old. Numbers in the history are in units
+without a prefix, as ``UNITS`` of the module says (see units.py), and the function gives them back in
+the unit of ``readings``.
 """
 import importlib
 import importlib.util
@@ -103,6 +105,16 @@ def templates():
         for key, where in getattr(source, "STORED", {}).items():
             item, number = where if isinstance(where, tuple) else (where, lambda values: values.get(""))
             yield key, item, number, getattr(source, "ONLINE", None)
+
+
+def unit_rules(item):
+    """What the plugins say in UNITS about the unit of an item of the history, or None."""
+    from devices.registry import PLUGINS
+    for name in PLUGINS:
+        for where, unit in getattr(module(name), "UNITS", {}).items():
+            if fit(where, item) is not None:
+                return unit
+    return None
 
 
 @lru_cache(maxsize=4096)
