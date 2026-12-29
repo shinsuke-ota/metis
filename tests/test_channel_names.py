@@ -92,6 +92,37 @@ def test_changing_many_channels_together(history):
     assert names.channels == before == ValueHistory(history.path).names.channels
 
 
+def test_removing(history):
+    names = history.names
+    x, y = ("n:a", "x"), ("n:a", "y")
+
+    def remove(table, *periods):
+        names.change_periods(table, [(name, moment(start), KEEP, KEEP) for name, start in periods], remove=True)
+    names.assign("a", *x, moment(20))
+    names.assign("b", *x, moment(50))
+    names.assign("a", *y, moment(50))  # by mistake
+    remove("channel_map", ("a", 50))
+    assert names.channels == {"a": [(20, None, *x)], "b": [(50, None, *x)]}
+    names.assign("a", *y, moment(50))
+    names.assign("a", *x, moment(70))
+    remove("channel_map", ("a", 50))  # one that has ended leaves a gap
+    assert names.channels["a"] == [(20, 50, *x), (70, None, *x)]
+    names.assign("a", *y, moment(80))
+    names.assign("a", *x, moment(90))
+    with pytest.raises(ValueError):  # all or none
+        remove("channel_map", ("a", 90), ("a", 91))
+    remove("channel_map", ("a", 80), ("a", 90))
+    assert names.channels["a"] == [(20, 50, *x), (70, None, *x)]
+    remove("channel_map", ("a", 20), ("a", 70), ("b", 50))
+    assert names.channels == {} and rows(history.path, "SELECT * FROM channel_log") == []
+    names.assign("a", *x, moment(20))  # the values are still there
+    assert len(rows(history.path, "SELECT * FROM channel_log")) == 8
+    names.add_experiment("E1", moment(10))
+    names.add_experiment("E2", moment(50))
+    remove("experiment", ("E2", 50))
+    assert experiments(history) == [("E1", 10, None)]
+
+
 def test_assignments_by_experiment_are_taken_over(tmp_path):
     path = tmp_path / "h.sqlite3"
     with closing(sqlite3.connect(path)) as db, db:
@@ -125,8 +156,13 @@ def test_operations(history):
     assert operate("change_experiment", periods=[first])["experiments"] == ended["experiments"]
     assert operate("change_experiment", periods=[first], new_valid_until=None)["experiments"][0]["valid_until"] is None
     assert operate("assign", logical_channel="a", device_id="n:a", item="x")["channels"][0]["item"] == "x"
+    listed = operate("list")
+    assert operate("delete_experiment", periods=listed["experiments"])["experiments"] == []
+    assert operate("delete_channels", periods=listed["channels"])["channels"] == []
+    operate("add_experiment", experiment_id="E1", valid_from="2026-01-01T00:00:00+09:00")
     for name, wrong in (("assign", {"logical_channel": "b", "device_id": "n:a", "item": "z"}),
-                        ("change_channels", {"periods": []}), ("change_experiment", {"periods": [first], "new_valid_from": None}),
+                        ("change_channels", {"periods": []}), ("delete_channels", {}),
+                        ("change_experiment", {"periods": [first], "new_valid_from": None}),
                         ("add_experiment", {"experiment_id": "E3", "valid_from": "2026-02-01T00:00:00"}), ("nothing", {})):
         with pytest.raises(ValueError):
             operate(name, **wrong)

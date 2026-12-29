@@ -53,17 +53,20 @@ class ExperimentMapDevice(BaseDevice):
                 await asyncio.to_thread(names.add_experiment, text(parameters, "experiment_id"),
                                         moment(parameters, "valid_from"), moment(parameters, "valid_until"),
                                         parameters.get("alone", True) is not False)
-            elif name in ("change_experiment", "change_channels"):
-                table, key = {"change_experiment": ("experiment", "experiment_id"),
-                              "change_channels": ("channel_map", "logical_channel")}[name]
+            elif name in ("change_experiment", "change_channels", "delete_experiment", "delete_channels"):
+                table, key = ("experiment", "experiment_id") if name.endswith("experiment") else (
+                    "channel_map", "logical_channel")
                 periods = parameters.get("periods")
                 if not isinstance(periods, list) or not periods or not all(isinstance(one, dict) for one in periods):
-                    raise ValueError("変更する期間を指定してください")
-                start, end = moment(parameters, "new_valid_from", KEEP), moment(parameters, "new_valid_until", KEEP)
+                    raise ValueError("期間を指定してください")
+                remove = name.startswith("delete")
+                start, end = (KEEP, KEEP) if remove else (
+                    moment(parameters, "new_valid_from", KEEP), moment(parameters, "new_valid_until", KEEP))
                 old = [(text(one, key), moment(one, "valid_from")) for one in periods]
                 if start is None or any(since is None for _, since in old):
                     raise ValueError("開始日時を入力してください")
-                await asyncio.to_thread(names.change_periods, table, [(one, since, start, end) for one, since in old])
+                await asyncio.to_thread(names.change_periods, table, [(one, since, start, end) for one, since in old],
+                                        remove)
             elif name != "list":
                 raise ValueError("未対応の操作です")
             return await asyncio.to_thread(names.listing)

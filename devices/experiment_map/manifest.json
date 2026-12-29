@@ -1,6 +1,6 @@
 {
   "plugin_id": "experiment_map",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "title": "実験とチャンネルの対応",
   "entry": "experiment_map.js",
   "operations": {
@@ -9,6 +9,8 @@
     "assign": {"description": "チャンネルの呼び名が指す項目を登録（item は項目、または項目のまとまり。valid_from を省くと今から）", "parameters": {"type": "object", "properties": {"logical_channel": {"type": "string"}, "device_id": {"type": "string"}, "item": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["logical_channel", "device_id", "item"]}},
     "add_experiment": {"description": "実験の期間を登録（valid_from を省くと今から、valid_until を省くと継続中。alone が true なら前後の実験と重ねない）", "parameters": {"type": "object", "properties": {"experiment_id": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}, "valid_until": {"type": ["string", "null"], "format": "date-time"}, "alone": {"type": "boolean", "default": true}}, "required": ["experiment_id"]}},
     "change_experiment": {"description": "実験の期間を変更（periods は今の開始日時で指定。省いた側は変えず、new_valid_until が null なら継続中）", "parameters": {"type": "object", "properties": {"periods": {"type": "array", "items": {"type": "object", "properties": {"experiment_id": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["experiment_id", "valid_from"]}}, "new_valid_from": {"type": "string", "format": "date-time"}, "new_valid_until": {"type": ["string", "null"], "format": "date-time"}}, "required": ["periods"]}},
-    "change_channels": {"description": "チャンネル対応の期間をまとめて変更（periods は今の開始日時で指定。省いた側は変えず、new_valid_until が null なら継続中）", "parameters": {"type": "object", "properties": {"periods": {"type": "array", "items": {"type": "object", "properties": {"logical_channel": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["logical_channel", "valid_from"]}}, "new_valid_from": {"type": "string", "format": "date-time"}, "new_valid_until": {"type": ["string", "null"], "format": "date-time"}}, "required": ["periods"]}}
+    "change_channels": {"description": "チャンネル対応の期間をまとめて変更（periods は今の開始日時で指定。省いた側は変えず、new_valid_until が null なら継続中）", "parameters": {"type": "object", "properties": {"periods": {"type": "array", "items": {"type": "object", "properties": {"logical_channel": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["logical_channel", "valid_from"]}}, "new_valid_from": {"type": "string", "format": "date-time"}, "new_valid_until": {"type": ["string", "null"], "format": "date-time"}}, "required": ["periods"]}},
+    "delete_experiment": {"description": "実験の登録を削除（記録した値は残る。続いている登録を消すと、その開始で終わっていた１つ前がまた続く）", "parameters": {"type": "object", "properties": {"periods": {"type": "array", "items": {"type": "object", "properties": {"experiment_id": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["experiment_id", "valid_from"]}}}, "required": ["periods"]}},
+    "delete_channels": {"description": "チャンネル対応の登録をまとめて削除（記録した値は残る。続いている登録を消すと、その開始で終わっていた１つ前がまた続く）", "parameters": {"type": "object", "properties": {"periods": {"type": "array", "items": {"type": "object", "properties": {"logical_channel": {"type": "string"}, "valid_from": {"type": "string", "format": "date-time"}}, "required": ["logical_channel", "valid_from"]}}}, "required": ["periods"]}}
   }
 }

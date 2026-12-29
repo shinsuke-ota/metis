@@ -84,9 +84,36 @@ function savePeriod(row) {
     ...(until !== toInput(row.valid_until) && { new_valid_until: until ? toIso(until) : null }) }, '期間を変更しました。');
 }
 function savePicked() {
-  const periods = data.value.channels.filter(row => picked.value.includes(keyOf(row)));
+  const periods = pickedRows();
   change('change_channels', { periods, new_valid_from: toIso(pickedFrom.value) }, `${periods.length} 件の開始日時を変更しました。`);
 }
+function remove(rows) {
+  const own = rows[0].experiment_id ? data.value.experiments : data.value.channels;
+  const name = row => row.experiment_id ?? row.logical_channel;
+  // What the server lets go on: whatever ended where a removed one, not ended itself, began.
+  const left = own.filter(row => !rows.includes(row));
+  const resumed = new Set();
+  const open = rows.filter(row => !row.valid_until);
+  for (const gone of open) {
+    for (const row of own) {
+      if (row.valid_until !== gone.valid_from || (!row.experiment_id && name(row) !== name(gone))) continue;
+      if (left.includes(row)) resumed.add(row);
+      else if (!open.includes(row)) open.push(row);
+    }
+  }
+  const lines = [rows.length === 1 ? `「${name(rows[0])}」（${local(rows[0].valid_from)} から）の登録を削除しますか？`
+    : `選んだ ${rows.length} 件の登録を削除しますか？\n${rows.map(name).join('、')}`,
+  rows[0].experiment_id ? '記録した値は消えませんが、この実験 ID では引けなくなります。'
+    : '記録した値は消えませんが、その期間の値を呼び名で引けなくなり、呼び名のグラフからも消えます。使い終わっただけなら、削除せずに「変更」で終了を入れてください。'];
+  if (resumed.size) {
+    lines.push(`この登録で終わっていた次のものは、また続きます：\n${[...resumed].map(row =>
+      row.experiment_id ?? `${row.logical_channel}（${row.device_id} ${row.item}）`).join('\n')}`);
+  }
+  if (!confirm(lines.join('\n\n'))) return;
+  change(rows[0].experiment_id ? 'delete_experiment' : 'delete_channels', { periods: rows },
+    rows.length === 1 ? `${name(rows[0])} の登録を削除しました。` : `${rows.length} 件の登録を削除しました。`);
+}
+const pickedRows = () => data.value.channels.filter(row => picked.value.includes(keyOf(row)));
 onMounted(load);
 </script>
 
@@ -122,7 +149,8 @@ onMounted(load);
             </td>
             <template v-else>
               <td>{{ local(row.valid_from) }}</td><td>{{ local(row.valid_until) }}</td>
-              <td><button type="button" :disabled="busy" :aria-label="`${row.experiment_id} の期間を変更`" @click="edit(row)">変更</button></td>
+              <td><button type="button" :disabled="busy" :aria-label="`${row.experiment_id} の期間を変更`" @click="edit(row)">変更</button>
+                <button type="button" :disabled="busy" :aria-label="`${row.experiment_id} の登録を削除`" @click="remove([row])">削除</button></td>
             </template>
           </tr>
         </tbody>
@@ -155,6 +183,7 @@ onMounted(load);
       <b>選んだ {{ picked.length }} 件</b>
       <label>新しい開始 <input v-model="pickedFrom" type="datetime-local" step="1" required></label>
       <button :disabled="busy">まとめて変更</button>
+      <button type="button" :disabled="busy" @click="remove(pickedRows())">まとめて削除</button>
     </form>
     <div class="scroll">
       <table v-if="data.channels.length">
@@ -176,7 +205,8 @@ onMounted(load);
             </td>
             <template v-else>
               <td>{{ local(row.valid_from) }}</td><td>{{ local(row.valid_until) }}</td>
-              <td><button type="button" :disabled="busy" :aria-label="`${row.logical_channel} の期間を変更`" @click="edit(row)">変更</button></td>
+              <td><button type="button" :disabled="busy" :aria-label="`${row.logical_channel} の期間を変更`" @click="edit(row)">変更</button>
+                <button type="button" :disabled="busy" :aria-label="`${row.logical_channel} の登録を削除`" @click="remove([row])">削除</button></td>
             </template>
           </tr>
         </tbody>
