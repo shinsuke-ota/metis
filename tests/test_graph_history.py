@@ -93,6 +93,16 @@ def test_graph_starts_before_it_was_asked_for(tmp_path, monkeypatch):
     assert points(trends, history, "n:b/rate:3", 3600, 13_400) == []
 
 
+def test_graph_of_the_past_while_no_device_is_there(tmp_path):
+    history = open_history(tmp_path / "h.sqlite3")
+    held(history, {"n:a": board({3: 10})}, 10_000, 10_100)
+    history.close()
+    again, trends = open_history(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
+    again.flush(now=10_500)
+    found = [p for p in points(trends, again, "n:a/rate:3", 600, 10_500) if p]
+    assert found[0][0] < 10_020 and 10_080 < found[-1][0] < 10_110
+
+
 def test_seconds_in_memory_win_over_the_history(tmp_path):
     history, trends = open_history(tmp_path / "h.sqlite3"), Trends(tmp_path / "t.sqlite3")
     held(history, {"n:a": board({3: 10})}, 10_000, 10_600)

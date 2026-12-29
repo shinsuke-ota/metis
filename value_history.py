@@ -212,9 +212,11 @@ class ValueHistory:
             self.store.add(self.batch)
             self.batch = Batch()
             self.store.flush()
-            if not closing and not self.store.error and not self.store.left:
-                self.importer.go_on()
-                self.names.load()
+            if not self.store.error and not self.store.left:
+                self.store.until = now_ms  # also when there was nothing to write
+                if not closing:
+                    self.importer.go_on()
+                    self.names.load()
 
     def take(self, key, values, seen, read_at, timed, kinds):
         """One observation, taken apart into rows."""
