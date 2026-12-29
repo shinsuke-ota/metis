@@ -190,10 +190,55 @@ rate('TDC:tdc1', 3) + rate('TDC:tdc1', 5)
 
 「ビーム電流（BIC1000C）を追加」は、AMANEQ のスケーラーで数えた信号から、レンジ、ビーム電流、積算電荷を登録します。電流は「CI Rate（kHz）× レンジ」で、レンジによらず nA で計算します。レンジ信号は負論理で、4 本ともレートが 0 のときは対応するレンジがないため計算しません。
 
+## 監視履歴
+
+`/setup` の「監視履歴」に SQLite ファイルを指定したノードは、自分と配下のノードの**すべての機器のすべての監視値**を保存します。親ノードだけに指定すれば足ります。空欄（初期値）では保存しません。プラグインや項目の選択はなく、新しいプラグインの値もそのまま入ります。
+
+- 値は変わったときだけ書きます。行がない間は、前の値のままです。
+- 項目が消えたとき（機器やノードとの通信が切れたときなど）は `NULL` を書きます。
+- 値を記録していた期間は `value_session` に残ります。期間の外（ノードの停止中など）の値は分かりません。
+- 時刻は、保存するノードが値を受け取った時刻です。書き込みは５秒ごとです。
+- 設定値や状態も、監視値に出ているものは入ります。AMANEQ のマスクと TDC レジスタは、METIS から読むか書くかしたときの値です。
+- 「保存のしかた」を「一定周期ごと」にすると、その周期ごとに見た値だけを保存します。保存量を減らしたいときに使います。
+- 古い値は自動では消えません。保存量の目安は、毎秒読む AMANEQ 64 ch 1 台で 1 日約 0.25 GB です（模擬の値での計測）。
+- 子ノードとの通信が切れている間の値は、親の履歴には入りません。
+- パスワードなどの秘密の値は `***` に置き換えます。
+
+項目名は監視値の構造をそのままつないだもので、一覧の要素は番号や名前で表します。
+
+```sql
+-- 保存されている項目
+SELECT device_id, item FROM value_series ORDER BY 1, 2;
+-- AMANEQ の ch 35 のレート
+SELECT at, value FROM value_log
+WHERE device_id = 'daq1:amaneq' AND item = 'amaneq/channels/35/rate' ORDER BY at_ms;
+-- ある時刻の、すべての項目の値（:t は UNIX 時刻のミリ秒）
+SELECT device_id, item, value FROM value_series JOIN value_history h USING (series)
+WHERE at_ms = (SELECT max(at_ms) FROM value_history WHERE series = h.series
+               AND at_ms BETWEEN (SELECT started_ms FROM value_session
+                                  WHERE :t BETWEEN started_ms AND until_ms) AND :t);
+```
+
+`at` は UTC です。値と単位は機器が返したままです（iseg なら `.../Status.voltageMeasure/value` と `.../unit`）。
+
+以前の版が書いた `monitor_history` 表は、ファイルに残りますが、もう書き足しません。
+
+### 実験チャンネル対応
+
+管理プラグイン `experiment_map` で、実験での呼び名（論理チャンネル）が、いつからどの項目を指すかを登録します。監視履歴のファイルを指定したノードに追加してください。モジュールを替えたときは、同じ呼び名に新しい項目を登録すると、前の対応はその時刻で終わります。`amaneq/channels/35` のような途中までの名前を選ぶと、その下の値をすべて指します。
+
+```sql
+-- 呼び名で値を引く。part はまとまりの中の項目名
+SELECT at, part, value FROM channel_log
+WHERE experiment_id = 'E001' AND logical_channel = 'beam' ORDER BY at_ms;
+```
+
+以前の版で登録した対応は引き継ぎません。登録し直してください。
+
 ## 操作ログ
 
 各ノードは、自分の HTTP API が受けた操作（`kind: request`）と、自分の担当デバイスのプラグインが行った処理（`kind: action`）を、ノードの SQLite の `operation_log` 表に記録します。`GET /api/operation-log?limit=100&device_id=...&since=...` で新しい順に取得できます。操作者名はトップページの「操作者」欄に入力するとブラウザに保存され、各操作に付きます（API では本文の `operator` または `X-Metis-Operator` ヘッダー）。これは名乗りであって認証ではありません。記録は人が操作したノード（通常はルート）に、プラグインの処理はデバイスを担当するノードに残ります。
 
 ## 制限
 
-この実装は動作原理の検証です。設定画面・API に認証はありません。ネットワークに公開する前に認証と TLS が必要です。画面コードの検証、監視履歴の永続保存、複数 worker 間の状態共有、操作権限も未実装です。ノード ID の重複と循環は検出して接続を拒否しますが、版 1 の子ノードは配下の ID を通知しないため、その配下の重複は検出できません。
+この実装は動作原理の検証です。設定画面・API に認証はありません。ネットワークに公開する前に認証と TLS が必要です。画面コードの検証、複数 worker 間の状態共有、操作権限も未実装です。ノード ID の重複と循環は検出して接続を拒否しますが、版 1 の子ノードは配下の ID を通知しないため、その配下の重複は検出できません。

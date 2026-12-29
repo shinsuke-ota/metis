@@ -29,12 +29,12 @@ button{padding:.65rem 1rem;background:#145780;color:white;border:0;border-radius
 <fieldset>
 <legend>監視履歴</legend>
 <label>SQLite ファイル <input name="monitor_db" placeholder="例：monitor.sqlite3" autocomplete="off"></label>
-<p>ノード上のパスを指定します。空欄にすると、このノードでの履歴保存を停止します。</p>
-<label>このノードの監視データの送信方式
+<p>ノード上のパスを指定します。このノードと配下のノードの、すべての機器のすべての監視値を保存します。親ノードだけに指定すれば足ります。空欄にすると、このノードでの履歴保存を停止します。</p>
+<label>保存のしかた
 <select name="monitor_mode">
-<option value="change">変化時のみ</option><option value="periodic">一定周期のみ</option><option value="both">変化時＋一定周期</option>
+<option value="change">変わるたびに</option><option value="periodic">一定周期ごと</option>
 </select></label>
-<label>送信周期（秒） <input name="monitor_interval" type="number" min="0.001" step="any" required></label>
+<label>周期（秒） <input name="monitor_interval" type="number" min="0.001" step="any" required></label>
 </fieldset>
 <fieldset>
 <legend>ノード間通信</legend>

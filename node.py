@@ -26,7 +26,7 @@ from devices.base import DeviceStatus
 from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
-from monitor_history import SQLiteMonitorHistory, sample_identity
+from value_history import ValueHistory
 import summary_layout
 from devices.readings import Readings
 from summary_page import MAX_SERIES, Summary
@@ -59,6 +59,11 @@ def public_config(config):
 
 
 
+def monitor_mode(value):
+    """"both" dates from when values were also sent again periodically; what is recorded is every change."""
+    return "change" if value == "both" else value
+
+
 def load_config():
     with sqlite3.connect(DB_PATH) as db:
         db.execute("CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -76,6 +81,7 @@ def load_config():
                   management_publication=json.loads(values.get("management_publication", "{}")),
                   tab_visibility=json.loads(values.get("tab_visibility", "{}")),
                   allowed_program_dirs=json.loads(values.get("allowed_program_dirs", "[]")))
+    config["monitor_mode"] = monitor_mode(config["monitor_mode"])
     programs.configured_dirs = config["allowed_program_dirs"]
     return config
 
@@ -125,8 +131,9 @@ def validate_config(values, current):
         interval = float(history["monitor_interval"])
     except ValueError:
         interval = 0
-    if history["monitor_mode"] not in ("change", "periodic", "both") or not 0 < interval < float("inf"):
-        raise HTTPException(422, "送信方式と正の送信周期を指定してください")
+    history["monitor_mode"] = monitor_mode(history["monitor_mode"])
+    if history["monitor_mode"] not in ("change", "periodic") or not 0 < interval < float("inf"):
+        raise HTTPException(422, "保存のしかたと正の周期を指定してください")
     if parse_request_timeout(history["request_timeout"]) is None:
         raise HTTPException(422, f"リクエストのタイムアウトは 0 より大きく {MAX_REQUEST_TIMEOUT:g} 秒以下で指定してください")
     if "\x00" in history["monitor_db"]:
@@ -169,6 +176,9 @@ def parse_request_timeout(value):
     except (TypeError, ValueError):
         return None
     return timeout if 0 < timeout <= MAX_REQUEST_TIMEOUT else None
+
+
+VALUES_FLUSH = 5  # seconds between writes of the value history
 
 
 class Operation(BaseModel):
@@ -235,15 +245,13 @@ class Node:
         self.changed = asyncio.Condition()
         self.revision = 0
         self.latest = {key: device.monitors() for key, device in self.devices.items()}
-        self.latest_samples = {}
-        self.sent_sample_values = {}
-        self.last_sample_send = {}
         self.sample_mode = self.config["monitor_mode"]
         self.sample_interval = float(self.config["monitor_interval"])
-        if self.sample_mode not in ("change", "periodic", "both") or not 0 < self.sample_interval < float("inf"):
+        if self.sample_mode not in ("change", "periodic") or not 0 < self.sample_interval < float("inf"):
             raise ValueError("Invalid NODE_MONITOR_MODE or NODE_MONITOR_INTERVAL")
         history_path = self.config["monitor_db"]
-        self.monitor_history = SQLiteMonitorHistory(history_path) if history_path else None
+        self.value_history = ValueHistory(history_path) if history_path else None
+        self.values_observed = self.values_flushed = float("-inf")
         self.bind_plugin_services(self.devices)
         self.child_states = {}  # direct child ID -> last state and connection flag
         self.state = {"state": "unknown", "reason": "not evaluated", "changed_at": None}
@@ -254,9 +262,9 @@ class Node:
     def bind_plugin_services(self, devices):
         plugins = registrations(self.config)
         for instance, device in devices.items():
-            bind = getattr(device, "bind_monitor_history", None)
+            bind = getattr(device, "bind_value_history", None)
             if callable(bind):
-                bind(lambda: self.monitor_history)
+                bind(lambda: self.value_history)
             bind_request = getattr(device, "bind_device_request", None)
             if callable(bind_request):
                 bind_request(self.request)
@@ -479,16 +487,11 @@ class Node:
             values = device.monitors()
             changed = values != self.latest.get(instance)
             self.latest[instance] = values
-            provider = getattr(device, "monitor_samples", None)
-            latest = provider() if callable(provider) else []
-            self.latest_samples[instance] = latest
-            samples = self.samples_to_send(latest, instance)
             if changed:
+                self.observe_values(device_id, values)
                 await self.notify_change()
-            if changed or samples:
-                await self.record_samples(samples)
                 if self.devices.get(instance) is device:
-                    await self.forward_monitors(device_id, values, samples)
+                    await self.forward_monitors(device_id, values)
         await self.update_state()
 
     async def record_trends(self):
@@ -499,29 +502,29 @@ class Node:
         except Exception:  # must never stop the node's monitoring loop
             log.exception("recording trends failed")
 
-    def samples_to_send(self, samples, instance):
-        now = monotonic()
-        if not samples:
-            return []
-        periodic = self.sample_mode != "change" and (
-            instance not in self.last_sample_send or now - self.last_sample_send[instance] >= self.sample_interval
-        )
-        selected = samples if periodic else [
-            sample for sample in samples if self.sample_mode != "periodic" and
-            self.sent_sample_values.get(sample_identity(sample)) != sample["value"]
-        ]
-        if periodic:
-            self.last_sample_send[instance] = now
-        self.sent_sample_values.update((sample_identity(sample), sample["value"]) for sample in selected)
-        return selected
+    def observe_values(self, device_id, values):
+        """Hand changed values to the history at once; with periodic recording only record_values() does."""
+        if self.value_history and self.sample_mode != "periodic":
+            self.value_history.observe(device_id, values)
 
-    async def record_samples(self, samples):
-        if self.monitor_history and isinstance(samples, list) and samples:
-            await asyncio.to_thread(self.monitor_history.append, samples)
+    async def record_values(self):
+        """Called every second. What changed in between is already waiting: see observe_values()."""
+        history, now = self.value_history, monotonic()
+        if history is None:
+            return
+        try:
+            if self.sample_mode != "periodic" or now - self.values_observed >= self.sample_interval:
+                self.values_observed = now
+                history.observe_catalog(self.catalog())
+            if now - self.values_flushed >= VALUES_FLUSH:
+                self.values_flushed = now
+                await asyncio.to_thread(history.flush)
+        except Exception:  # must never stop the node's monitoring loop
+            log.exception("recording monitor values failed")
 
-    async def forward_monitors(self, device_id, values, samples):
+    async def forward_monitors(self, device_id, values):
         if self.published(device_id):
-            await self.send_parent("monitor", device_id=device_id, monitors=values, samples=samples)
+            await self.send_parent("monitor", device_id=device_id, monitors=values)
 
     async def receive_monitors(self, child_id, message):
         device_id = message.get("device_id")
@@ -529,28 +532,12 @@ class Node:
         advertised = self.advertisements.get(child_id, {})
         if device_id not in advertised or not isinstance(values, dict) or self.blocked(child_id, device_id):
             return
-        samples = message.get("samples")
-        samples = samples if isinstance(samples, list) else []
-        changed = advertised[device_id]["monitors"] != values
-        if not changed and not samples:
+        if advertised[device_id]["monitors"] == values:
             return
-        if changed:
-            advertised[device_id]["monitors"] = values
-            await self.notify_change()
-        if samples:
-            previous = advertised[device_id].get("samples", [])
-            merged = {}
-            for sample in [*previous, *samples]:
-                if isinstance(sample, dict):
-                    try:
-                        identity = sample_identity(sample)
-                        if all(isinstance(part, str) for part in identity):
-                            merged[identity] = sample
-                    except KeyError:
-                        continue
-            advertised[device_id]["samples"] = list(merged.values())
-        await self.record_samples(samples)
-        await self.forward_monitors(device_id, values, samples)
+        advertised[device_id]["monitors"] = values
+        self.observe_values(device_id, values)
+        await self.notify_change()
+        await self.forward_monitors(device_id, values)
         await self.publish_monitors()
 
     def catalog(self):
@@ -564,7 +551,7 @@ class Node:
                 state = self.instance_status(device).value
                 devices[device_id] = {"id": device_id, "connected": True, "plugin": manifest,
                                       "assets": device.assets, "monitors": self.latest.get(instance, {}),
-                                      "samples": self.latest_samples.get(instance, []), "state": state}
+                                      "state": state}
         local_ids = set(devices)
         for child_id, advertised in self.advertisements.items():
             for device_id, info in advertised.items():
@@ -624,9 +611,6 @@ class Node:
                     return False
                 advertised[device_id] = updated
             self.child_catalog_seq[child_id] = message["seq"]
-        for info in entries.values():
-            if info.get("connected"):
-                await self.record_samples(info.get("samples"))
         await self.update_state()
         await self.notify_change()
         await self.publish_monitors()
@@ -850,6 +834,7 @@ async def lifespan(app):
             await node.publish_monitors()
             node.summary.observe(node)
             await node.record_trends()
+            await node.record_values()
             await asyncio.sleep(1)
     tasks = [asyncio.create_task(tick())]
     await node.update_state()
@@ -869,6 +854,8 @@ async def lifespan(app):
                 await app.state.upstream_task
         await node.close_devices()
         await asyncio.to_thread(node.trends.finish)
+        if node.value_history:
+            await asyncio.to_thread(node.value_history.flush)
 
 
 app = FastAPI(title="Metis", version=METIS_VERSION, lifespan=lifespan)
@@ -964,12 +951,14 @@ async def get_config():
 @app.put("/api/config")
 async def put_config(values: Configuration):
     changed = validate_config(values, node.config)
-    history = node.monitor_history
+    value_history = node.value_history
     if changed["monitor_db"] != node.config["monitor_db"]:
         try:
-            history = await asyncio.to_thread(SQLiteMonitorHistory, changed["monitor_db"]) if changed["monitor_db"] else None
+            value_history = await asyncio.to_thread(ValueHistory, changed["monitor_db"]) if changed["monitor_db"] else None
         except (sqlite3.Error, OSError, ValueError) as error:
             raise HTTPException(422, f"監視履歴の SQLite ファイルを開けません: {error}") from None
+    if value_history is not node.value_history and node.value_history:
+        await asyncio.to_thread(node.value_history.flush)
     before, after = registrations(node.config), registrations(changed)
     registration_changed = before != after
     connection_changed = any(changed[key] != node.config[key] for key in ("node_id", "parent_ws"))
@@ -977,12 +966,11 @@ async def put_config(values: Configuration):
     def apply_monitor_config():
         programs.configured_dirs = changed["allowed_program_dirs"]
         node.request_timeout = float(changed["request_timeout"])
-        node.monitor_history = history
+        node.value_history = value_history
         node.sample_mode = changed["monitor_mode"]
         node.sample_interval = float(changed["monitor_interval"])
         if timing_changed:
-            node.sent_sample_values.clear()
-            node.last_sample_send.clear()
+            node.values_observed = node.values_flushed = float("-inf")
 
     if not connection_changed and not registration_changed:
         save_config(changed)
@@ -1012,10 +1000,7 @@ async def put_config(values: Configuration):
     node.bind_plugin_services(devices)
     node.latest = {key: node.latest[key] if key in retained else device.monitors()
                    for key, device in devices.items()}
-    node.latest_samples = {key: samples for key, samples in node.latest_samples.items() if key in retained}
     await node.close_devices(removed)
-    node.sent_sample_values.clear()
-    node.last_sample_send.clear()
     await node.update_state()
     await node.notify_change()
     if connection_changed:

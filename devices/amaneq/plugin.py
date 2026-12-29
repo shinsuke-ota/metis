@@ -4,10 +4,7 @@ from ipaddress import IPv4Address
 from time import monotonic, time
 from uuid import uuid4
 
-from datetime import datetime, timezone
-
 from devices.base import BaseDevice, DeviceStatus
-from monitor_history import join_source_key
 from . import driver
 
 # One lock per board address, shared by every AMANEQ instance in this node. RBCP sequences such as a
@@ -139,7 +136,6 @@ class AmaneqDevice(BaseDevice):
             if self.xadc_at is None or monotonic() - self.xadc_at >= XADC_INTERVAL:
                 self.xadc_at = monotonic()
                 self.xadc = await driver.read_xadc(self.host, [slot for slot in self.slots() if slot != "main"])
-                self.xadc_time = datetime.now(timezone.utc).isoformat()
             self.error = ""
             return readings
         except ConnectionError as exc:
@@ -396,17 +392,6 @@ class AmaneqDevice(BaseDevice):
                            "channels": self.channels, "scaler_frames": self.scaler_frames, "masked_channels": self.mask, "initialization": self.job,
                            "hbf_state": self.hbf_state, "tdc_registers": self.tdc_registers, "xadc": self.xadc,
                            "tdc_register_specs": self.register_specs()}}
-
-    def monitor_samples(self):
-        """FPGA temperature and voltages for the monitor history."""
-        samples = []
-        for target, values in (self.xadc or {}).items():
-            for metric, unit in (("temperature", "degC"), ("vccint", "V"), ("vccaux", "V")):
-                if metric in values:
-                    samples.append({"namespace": "amaneq", "source_key": join_source_key("fpga", target),
-                                    "metric": metric, "unit": unit, "value": values[metric],
-                                    "acquired_at": self.xadc_time, "time_source": "node"})
-        return samples
 
     def status(self):
         if self.firmware is None or self.error:

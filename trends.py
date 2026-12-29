@@ -2,7 +2,7 @@
 
 Every second is kept in memory for an hour. Ten-second means with their lowest and highest value go
 to an SQLite file of their own for a week, so graphs survive a restart. This is a display buffer of
-the node that serves the page; the measurement record is monitor_history.py.
+the node that serves the page; the measurement record is value_history.py.
 """
 import logging
 import math
