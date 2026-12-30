@@ -49,6 +49,10 @@ def test_short_gaps_are_seen_in_an_hour(tmp_path, history):
     # A closer look, and one that begins and ends within a gap.
     assert gaps(drawn(tmp_path, history, 990, 1030)) == [(999, 1020)]
     assert drawn(tmp_path, history, 1003, 1017) == []
+    # So short that it has too few readings of its own to tell how often there should be one.
+    assert drawn(tmp_path, history, 2001, 2005) == []
+    assert drawn(tmp_path, history, 1998, 2003)[-1][0] == pytest.approx(NOW + 2000, abs=0.1)
+    assert gaps(drawn(tmp_path, history, 1998, 2007)) == [(2000, 2005)]
     assert drawn(tmp_path, history, -500, -100) == []
 
 

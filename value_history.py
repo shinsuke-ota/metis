@@ -31,6 +31,7 @@ from units import Past, beside, convert_all
 
 LOG = logging.getLogger(__name__)
 MISSED = 3_000  # ms without a reading that past(exact=True) leaves out, or three times the usual interval
+AROUND = 10  # readings before and after a time that are looked at for that
 SHORTEST_GAP = 10_000  # ms without a reading before a period ends, or three times the usual interval
 UNKNOWN_GAP = 180_000  # the same while the usual interval is not known yet; AMANEQ may be read once a minute
 SAME = object()  # observed again without a change
@@ -435,8 +436,13 @@ class ValueHistory:
                             parameters = series, *parameters
                         rows += run(f"SELECT {columns} FROM {table} WHERE {which}", parameters)
                         if exact and table == "sample":
-                            events += [(at, item, None) for at in missed([row[0] for row in rows],
-                                                                         min(end, self.until or end))]
+                            # Those around it as well: a short time alone does not tell the usual interval.
+                            around = [row[0] for order, side, limits in (
+                                ("DESC", "at_ms >= ? AND at_ms < ?", (since, start)), ("ASC", "at_ms >= ?", (end,)))
+                                for row in run(f"SELECT at_ms FROM sample WHERE series = ? AND {side}"
+                                               f" ORDER BY at_ms {order} LIMIT {AROUND}", (series, *limits))]
+                            events += [(at, item, None) for at in missed(
+                                {*around, *(row[0] for row in rows)}, min(end, self.until or end)) if at < end]
                     if unit or not rows:
                         events += [(at, item, number if text is None else text) for at, number, text in rows]
                         continue
@@ -484,7 +490,7 @@ def missed(times, end):
         return []
     usual = median_low(waits)
     longest = max(MISSED, 3 * usual)
-    return [at + usual for at, wait in zip(times, [*waits, end - times[-1]]) if wait > longest]
+    return [at + usual for at, wait in zip(times, [*waits, max(0, end - times[-1])]) if wait > longest]
 
 
 def begun(groups, others, newest):
