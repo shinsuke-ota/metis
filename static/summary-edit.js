@@ -138,6 +138,17 @@ export function createEditor({data, refresh, saved}) {
         else target.options[item.key] = number;
       }), {type: 'number', min: 0, max: item.max, placeholder: item.placeholder});
     }
+    if (item.type === 'limits') {
+      const ends = ['min', 'max'].map(end => `${end}:${item.key}`);
+      const [low, high] = ends.map(key => card.options[key] ?? '');
+      return h('fieldset', [h('legend', item.label), h('div', {class: 'row ends'}, ends.map((key, i) =>
+        input(['最小', '最大'][i], card.options[key] ?? '', text => editCard(target => {
+          if (text === '') delete target.options[key];
+          else target.options[key] = text;
+        }), {type: 'number', step: 'any', placeholder: '自動'}))),
+      low !== '' && high !== '' && Number(low) >= Number(high)
+        ? h('p', {role: 'alert'}, '最大は最小より大きくしてください。このままでは自動になります。') : null]);
+    }
     const hidden = value ?? [];  // the unticked ones are stored, so that new ones appear by themselves
     return item.choices.length ? h('fieldset', [h('legend', item.label), h('div', {class: 'choices'},
       item.choices.map(choice => tick(choice.label, !hidden.includes(choice.value), on => editCard(target => {

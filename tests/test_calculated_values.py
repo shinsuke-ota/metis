@@ -231,7 +231,8 @@ def test_calculated_values_on_a_node(tmp_path):
         layout["pages"][0]["cards"] = [{"source": "graph", "options": {"series": ["n:c/rate"], "span": 600}}]
         assert http("PUT", node.url + "/api/summary/layout", layout)[0] == 200
         block = http("GET", node.url + "/api/summary")[1]["cards"][0]["blocks"][0]
-        assert block == {"type": "graph", "span": 600, "series": [{"id": "n:c/rate", "label": "c レート", "unit": "Hz"}]}
+        assert block == {"type": "graph", "span": 600, "limits": {},
+                         "series": [{"id": "n:c/rate", "label": "c レート", "unit": "Hz"}]}
         trends = wait_for(lambda: (body := http("GET", node.url + "/api/trends?span=600&series=n:c/rate"
                                                 "&series=n:calc/value:twice")[1])["series"]["n:c/rate"] and body)
         assert trends["series"]["n:calc/value:twice"][-1][1] == 2 * trends["series"]["n:c/rate"][-1][1]

@@ -61,6 +61,17 @@ class Options:
         value = self.values.get(key)
         return value if isinstance(value, int) else None
 
+    def limits(self, unit):
+        """(min, max) of the vertical axis of a unit; None is automatic. Kept as text, as typed."""
+        low, high = (self.decimal(f"{end}:{unit}") for end in ("min", "max"))
+        return (None, None) if None not in (low, high) and low >= high else (low, high)
+
+    def decimal(self, key):
+        try:
+            value = float(self.values.get(key))
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
 
     def span(self):
         """Seconds that the graphs of the card cover."""
@@ -91,6 +102,11 @@ def series_field(key, label):
 
 def number_field(key, label, placeholder, maximum):
     return {"type": "number", "key": key, "label": label, "placeholder": placeholder, "max": maximum}
+
+
+def limits_field(unit, label):
+    """The two ends of the vertical axis for a unit; see Options.limits()."""
+    return {"type": "limits", "key": unit, "label": label}
 
 
 def total(values):
@@ -140,13 +156,13 @@ def row(cells, device=None, link=False):
             "device_id": device["id"] if device and link else None}
 
 
-def graph(series, span):
+def graph(series, span, limits=None):
     """A graph over time. series: (ID, label, unit) triples, where the ID is "<device ID>/<reading key>".
 
     Series with different units are drawn one below the other. The node records what a saved page
-    shows; see Summary.recorded().
+    shows; see Summary.recorded(). limits: {unit: (min, max)} of the vertical axes that are not automatic.
     """
-    return {"type": "graph", "span": span,
+    return {"type": "graph", "span": span, "limits": limits or {},
             "series": [{"id": name, "label": label, "unit": unit} for name, label, unit in series]}
 
 

@@ -36,7 +36,7 @@ function cell(value) {
   if (value?.state) return stateMark(value.state, value.text);
   return value;
 }
-const drawGraph = (block, compact = false) => h(Graph, {series: block.series, span: block.span, compact});
+const drawGraph = (block, compact = false) => h(Graph, {series: block.series, span: block.span, limits: block.limits, compact});
 const blocks = {
   graph: block => drawGraph(block),
   text: block => h('p', {class: 'sub'}, block.text),
