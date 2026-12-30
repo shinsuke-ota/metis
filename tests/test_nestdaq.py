@@ -592,3 +592,70 @@ def test_restore_interval_is_a_setting_and_is_announced(daq, fake, redis_url):
     time.sleep(2)
     assert monitor(daq)["restoring_ip"] == [] and len(restored(daq)) == 1
     assert redis_cli(redis_url, "hexists", HEALTH, "hostIp") == "0"
+
+
+def rates(**values):
+    """Metrics as model.read_metrics gives them: rates(S={"mb_out": 1}) for one process each."""
+    return {name: {"channels": {"c[0]": channel}} for name, channel in values.items()}
+
+
+def test_dataflow_tells_where_the_data_stops():
+    from devices.nestdaq.dataflow import DataFlow
+    instances = {("AmQStrTdcSampler", "A"): {"state": "RUNNING"}, ("AmQStrTdcSampler", "B"): {"state": "RUNNING"},
+                 ("Builder", "X"): {"state": "RUNNING"}, ("Frames", "T"): {"state": "RUNNING"},
+                 ("Filter", "F"): {"state": "RUNNING"}, ("Sink", "Z"): {"state": "RUNNING"},
+                 ("Plain", "P"): {"state": "RUNNING"}, ("Idle", "I"): {"state": "READY"}}
+    flow = DataFlow()
+
+    def kinds(now, metrics):
+        flow.update(instances, metrics, now, now)
+        return {name: entry["kind"] for (_, name), entry in flow.lasting(10, now).items()}
+    good = rates(A={"mb_out": 1.0, "msg_out": 100}, B={"mb_out": 1.0, "msg_out": 100}, X={"mb_in": 1.0, "mb_out": 1.0},
+                 T={"mb_in": 2.0, "mb_out": 2.0}, F={"mb_in": 2.0, "mb_out": 0.0}, Z={"mb_in": 2.0}, I={"mb_out": 0.0})
+    # F has never let anything pass, P has no metrics, I is not running: nothing to report.
+    assert kinds(0, good) == kinds(20, good) == {}
+    bad = {**good, **rates(A={"mb_out": 0.0, "msg_out": 0.0}, B={"mb_out": 0.0, "msg_out": 1.0},
+                           X={"mb_in": 0.0, "mb_out": 0.0}, T={"mb_in": 1.0, "mb_out": 0.0}, Z={"mb_in": 0.0})}
+    assert kinds(30, bad) == kinds(39, bad) == {}
+    assert kinds(40, bad) == {"A": "silent", "B": "silent", "T": "blocked", "X": "starved", "Z": "starved"}
+    assert list(kinds(41, bad)) == ["A", "B", "T", "X", "Z"]  # the origin first
+    assert not flow.stopped[("AmQStrTdcSampler", "A")]["empty"] and flow.stopped[("AmQStrTdcSampler", "B")]["empty"]
+    assert kinds(42, good) == {} and kinds(43, bad) == {}  # a short return starts the count again
+    assert kinds(60, bad) and kinds(61, {}) == {}  # metrics cannot be read: nothing is known
+
+
+def test_running_without_data_is_reported_until_it_returns(daq, fake, redis_url):
+    fake("AmQStrTdcSampler=2", "Sink=1")
+    wait_for(lambda: len(counts(daq)) == 2)
+    for wrong in (-1, 2, 3601, "10", True):
+        assert operate(daq, "configure", no_data_seconds=wrong)[0] == 400
+    assert monitor(daq)["no_data_seconds"] == 10
+    assert operate(daq, "configure", no_data_seconds=3)[0] == 200
+    wait_for(lambda: len(counts(daq)) == 2)
+    # Like a sampler that could not connect at the start of the run, and one whose board is silent.
+    redis_cli(redis_url, "sadd", "fake:silent", "AmQStrTdcSampler-0")
+    redis_cli(redis_url, "sadd", "fake:empty", "AmQStrTdcSampler-1")
+    assert operate(daq, "start_run", run_number=7)[0] == 200
+    assert finished(daq, "start_run")["status"] == "succeeded"
+    assert monitor(daq)["no_data"] == []
+    found = wait_for(lambda: len(monitor(daq)["no_data"]) == 2 and monitor(daq)["no_data"], timeout=15)
+    assert [item["instance"] for item in found] == ["AmQStrTdcSampler-0", "AmQStrTdcSampler-1"]
+    assert "つながっていないか" in found[0]["text"] and "ボードがデータを出していない" in found[1]["text"]
+    wait_for(lambda: daq.devices()["N:daq"]["state"] == "critical")
+    assert monitor(daq)["summary"] == "RUNNING" and "STOP" not in published(daq)
+
+    redis_cli(redis_url, "del", "fake:silent", "fake:empty")
+    wait_for(lambda: monitor(daq)["no_data"] == [] and daq.devices()["N:daq"]["state"] == "healthy")
+
+    def notes():
+        return [(entry["outcome"], entry["detail"]) for entry in http(
+            "GET", daq.url + "/api/operation-log?limit=200")[1] if entry["operation"] == "no_data"]
+    wait_for(lambda: any(outcome == "ok" for outcome, _ in notes()))
+    assert sum(outcome == "failed" and "ラン 7" in detail for outcome, detail in notes()) in (1, 2)
+
+    # Stopping takes the data away too: that is no fault, and no return either.
+    before = notes()
+    assert operate(daq, "stop_run")[0] == 200
+    assert finished(daq, "stop_run")["status"] == "succeeded"
+    time.sleep(4)
+    assert monitor(daq)["no_data"] == [] and notes() == before

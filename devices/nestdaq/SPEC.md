@@ -82,7 +82,8 @@
 | pre/post スクリプト、auto run | 対象 |
 | heartbeat frame の ON/OFF、スケーラー記録 | 機器のプラグインに頼む |
 | プロセスの起動・停止 | 対象外（process プラグインが担当） |
-| データそのものの監視 | 対象外 |
+| データが流れているか（MB/s が 0 でないか） | 対象 |
+| データの中身の監視 | 対象外 |
 
 ### 2.2 読み書きする Redis のキー
 
@@ -111,6 +112,7 @@
 | auto_increment | true | 停止後にラン番号を 1 増やす |
 | stop_to_idle | true | 停止時に RESET TASK・RESET DEVICE まで進めて IDLE にする |
 | restore_ip_seconds | 5 | 消えた IP アドレスを確かめて書き戻す間隔（1〜300 秒）。0 なら書き戻さない |
+| no_data_seconds | 10 | RUNNING のプロセスにデータが流れないとき、知らせるまでの秒数（3〜3600）。0 なら知らせない |
 | hook_timeout | 60 | スクリプトの制限時間（1〜3600 秒） |
 | auto_run_enabled / auto_run_seconds | false / 3600 | auto run（間隔は 60 秒〜7 日） |
 | hbf_devices | なし | heartbeat frame を切り替える AMANEQ デバイスの ID |
@@ -130,6 +132,7 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 | run_number, latest_run_number, run_comment, run_start_unix_time, daq_error_status | ラン情報 |
 | without_ip | `health` に `hostIp` のないプロセス |
 | restoring_ip | `without_ip` のうち、次の確認で自動で書き戻す見込みのもの。画面の警告で「自動で書き戻します」と知らせる |
+| no_data | RUNNING なのにデータが流れていないプロセス（`instance`, `kind`, `since`, `text`） |
 | topology | endpoint と link |
 | parameters, parameter_notifications, parameters_error | パラメータと、keyspace 通知が有効か |
 | hooks, hook_timeout | スクリプトの設定 |
@@ -144,8 +147,8 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 | 状態 | 条件 |
 |---|---|
 | unknown | Redis に届かない |
-| critical | ERROR のプロセスがある |
-| warning | 直前のジョブが失敗した、または `hostIp` の欠けたプロセスがある |
+| critical | ERROR のプロセスがある、またはデータの源が RUNNING なのにデータを出していない（`no_data` の `silent`） |
+| warning | 直前のジョブが失敗した、`hostIp` の欠けたプロセスがある、または途中のプロセスでデータが止まっている |
 | healthy | 上のどれでもない |
 
 ### 2.6 ジョブ
@@ -215,6 +218,24 @@ METIS は `restore_ip_seconds` ごと（既定 5 秒）と、開始前・INITIAL
 
 控えは METIS のメモリにだけあります。METIS の起動前に消えていた IP と、`--id` を指定して起動したプロセス（`presence` がない）は書き戻せず、これまでどおり警告します。手で `hostIp` を入れたプロセスは、それ以降の途切れでは書き戻します。
 ほかに途切れで消えるのは `channel:*` と `socket:*` ですが、次の INIT DEVICE 以降でプロセスが書き直すので、書き戻しません。
+
+#### データが流れているかの確認
+
+RUNNING は「動けと言われた」ことしか表しません。たとえば AmQStrTdcSampler は、ラン開始時にボードへ接続できなくても RUNNING になり、そのランの間はつなぎ直しません（nestdaq-user-impl の PreRun と ConditionalRun）。
+そこで、RUNNING の各プロセスの入出力（`metrics:mb`）を 1 秒ごとに見て、0 のまま `no_data_seconds` が過ぎたら、画面・サマリー・操作ログ（`no_data`）で知らせます。データが戻ったら、それも操作ログに残します。
+
+| kind | 条件 | 意味 |
+|---|---|---|
+| silent | 入力のチャネルがなく、出力が 0 | データの源が止まっている |
+| blocked | 入力はあるが、出力が 0（前に出力したことのあるプロセスだけ） | そのプロセスで止まっている。TimeFrameBuilder は、1 台分でも欠けた time frame を既定では捨てるので、これになる |
+| starved | 入力が 0 で、出力もない | 上流で止まっている |
+
+AmQStrTdcSampler は、ボードから 1 秒間データが来ないと空のメッセージを送ります。そのため silent のうち、メッセージ数だけが 0 でなければ「ボードにつながっているが、ボードがデータを出していない」、メッセージもなければ「つながっていないか、送信が詰まっている」と区別します。
+
+- ジョブの実行中は数えません。heartbeat frame は RUNNING の後に ON、STOP の前に OFF にするためです。
+- メトリクスのないプロセス（metrics_url が空、`rateLogging` が 0 など）は判定しません。
+- Redis への更新が途切れたプロセスは、最後の値が残るので判定できません。この場合は下流の starved として現れます。
+- 知らせるだけで、ランの停止や再開は自動で行いません。
 
 ### 2.8 その他の操作
 

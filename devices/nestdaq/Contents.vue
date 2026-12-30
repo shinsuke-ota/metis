@@ -258,13 +258,14 @@ function openSettings() {
     parameters_url: data.value.parameters_url ?? '',
     separator: data.value.separator ?? ':', step_timeout: data.value.step_timeout ?? 60,
     auto_increment: data.value.auto_increment ?? true, hook_timeout: data.value.hook_timeout ?? 60,
-    stop_to_idle: data.value.stop_to_idle ?? true, restore_ip_seconds: data.value.restore_ip_seconds ?? 5 };
+    stop_to_idle: data.value.stop_to_idle ?? true, restore_ip_seconds: data.value.restore_ip_seconds ?? 5,
+    no_data_seconds: data.value.no_data_seconds ?? 10 };
   settingsDialog.value?.showModal();
 }
 
 async function saveSettings() {
   const result = await run('configure', { ...settings.value, step_timeout: Number(settings.value.step_timeout), hook_timeout: Number(settings.value.hook_timeout),
-    restore_ip_seconds: Number(settings.value.restore_ip_seconds) },
+    restore_ip_seconds: Number(settings.value.restore_ip_seconds), no_data_seconds: Number(settings.value.no_data_seconds) },
     () => '接続設定を保存しました。');
   if (result) settingsDialog.value?.close();
 }
@@ -348,6 +349,10 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
       IP アドレスが Redis から消えているプロセスがあります: {{ lostIp.join(', ') }}。{{ data.restore_ip_seconds
         ? 'METIS では自動で書き戻せません（消える前の値の控えがない、またはプロセスを確かめられません）。' : '自動の書き戻しは無効です（接続設定で変更）。' }}このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。
     </p>
+    <div v-if="online && data.no_data?.length" class="nestdaq-error" role="alert">
+      RUNNING なのにデータが流れていないプロセスがあります。
+      <ul><li v-for="item in data.no_data" :key="item.instance">{{ item.instance }}: {{ item.text }}。{{ time(item.since * 1000) }} から</li></ul>
+    </div>
     <p v-if="message" class="nestdaq-message" role="status">{{ message }}</p>
     <p v-if="failure" class="nestdaq-error" role="alert">{{ failure }}</p>
 
@@ -633,6 +638,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.auto_increment" type="checkbox"> 停止後にラン番号を 1 増やす</label>
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.stop_to_idle" type="checkbox"> 停止時に RESET TASK・RESET DEVICE まで進める（IDLE にする）</label>
         <label>消えた IP アドレスを確かめて書き戻す間隔（秒、0 で書き戻さない）<input v-model="settings.restore_ip_seconds" type="number" min="0" max="300" required></label>
+        <label>RUNNING なのにデータが流れないとき、知らせるまでの時間（秒、3 以上。0 で知らせない）<input v-model="settings.no_data_seconds" type="number" min="0" max="3600" required></label>
         <label>スクリプトの制限時間（秒）<input v-model="settings.hook_timeout" type="number" min="1" max="3600"></label>
         <div class="nestdaq-row">
           <button type="submit" class="primary" :disabled="busy">保存</button>

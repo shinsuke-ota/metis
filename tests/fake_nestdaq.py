@@ -145,10 +145,17 @@ async def main(url, metrics_url, services, delay, ttl, stuck, vanish=frozenset()
                 rate = random.uniform(900, 1100) if running else 0.0
                 await metrics.hset("metrics:cpu-stat", instance.id, random.uniform(1, 5) + (40 if running else 0))
                 await metrics.hset("metrics:ram-stat", instance.id, 120.0)
-                await metrics.hset("metrics:num-msg", mapping={f"{instance.id}:data[0].out": rate,
-                                                               f"{instance.id}:in[0].in": rate})
-                await metrics.hset("metrics:mb", mapping={f"{instance.id}:data[0].out": rate / 1000,
-                                                          f"{instance.id}:in[0].in": rate / 1000})
+                # A test stops the data of a process by adding its id to fake:silent (no messages) or
+                # fake:empty (only empty ones, as AmQStrTdcSampler sends when its board is silent).
+                empty = await client.sismember("fake:empty", instance.id)
+                silent = empty or await client.sismember("fake:silent", instance.id)
+                size = 0.0 if silent else rate / 1000
+                if silent:
+                    rate = 1.0 if empty and running else 0.0
+                # A process named ...Sampler is a source: it has no input.
+                channels = ["data[0].out"] + ["in[0].in"] * (not instance.service.endswith("Sampler"))
+                await metrics.hset("metrics:num-msg", mapping={f"{instance.id}:{name}": rate for name in channels})
+                await metrics.hset("metrics:mb", mapping={f"{instance.id}:{name}": size for name in channels})
             await asyncio.sleep(1)
 
     beat = asyncio.create_task(heartbeat())

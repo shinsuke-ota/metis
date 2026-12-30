@@ -61,6 +61,12 @@
             "maximum": 300,
             "description": "Redis から消えた IP アドレスを確かめて自動で書き戻す間隔（秒、1〜300）。0 なら書き戻さず警告だけ出す"
           },
+          "no_data_seconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "RUNNING のプロセスにデータが流れないまま、この秒数（3〜3600）が過ぎたら知らせる。0 なら知らせない"
+          },
           "stop_to_idle": {
             "type": "boolean",
             "description": "停止時に STOP の後 RESET TASK・RESET DEVICE まで進めて IDLE にする（旧 metis_vue と同じ）"

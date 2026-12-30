@@ -26,6 +26,7 @@ import operation_log
 from devices.base import BaseDevice, DeviceStatus
 from devices.programs import allowed_dirs, check_command, parse_command
 from . import model, snapshots
+from .dataflow import SILENT, DataFlow, describe
 from .identity import Identities
 
 LOG = logging.getLogger("metis.nestdaq")
@@ -97,6 +98,8 @@ class NestDAQDevice(BaseDevice):
         self.restore_ip_seconds = 5.0  # how often addresses are noted and put back; 0 = never
         self.restore_checked = None  # monotonic time
         self.restore_error = ""
+        self.dataflow = DataFlow()
+        self.no_data_seconds = 10.0  # how long a RUNNING process may be without data; 0 = never warn
         self.last_seen = {}  # (service, instance) -> monotonic time, for AUTO_RUN_PATIENCE
         self.auto_run_waits_for = []
         self.run_info = {"run_number": None, "latest_run_number": None, "run_comment": "",
@@ -128,7 +131,7 @@ class NestDAQDevice(BaseDevice):
                 "separator": self.separator, "step_timeout": self.step_timeout,
                 "auto_increment": self.auto_increment, "hook_timeout": self.hook_timeout,
                 "stop_to_idle": self.stop_to_idle, "restore_ip_seconds": self.restore_ip_seconds,
-                "snapshot_devices": self.snapshot_devices,
+                "no_data_seconds": self.no_data_seconds, "snapshot_devices": self.snapshot_devices,
                 "snapshot_dir": self.snapshot_dir, "snapshot_stages": self.snapshot_stages,
                 "hbf_devices": self.hbf_devices, "auto_run_enabled": self.auto_run_enabled,
                 "auto_run_seconds": self.auto_run_seconds}
@@ -143,6 +146,7 @@ class NestDAQDevice(BaseDevice):
         self.hook_timeout = float(settings.get("hook_timeout", self.hook_timeout))
         self.stop_to_idle = bool(settings.get("stop_to_idle", self.stop_to_idle))
         self.restore_ip_seconds = float(settings.get("restore_ip_seconds", self.restore_ip_seconds))
+        self.no_data_seconds = float(settings.get("no_data_seconds", self.no_data_seconds))
         self.snapshot_devices = list(settings.get("snapshot_devices", self.snapshot_devices))
         self.snapshot_dir = settings.get("snapshot_dir", self.snapshot_dir)
         self.snapshot_stages = list(settings.get("snapshot_stages", self.snapshot_stages))
@@ -238,6 +242,7 @@ class NestDAQDevice(BaseDevice):
         except (RedisError, OSError, ConnectionError, asyncio.TimeoutError) as exc:
             self.online, self.error = False, f"Redis に接続できません: {exc or type(exc).__name__}"
             self.instances = {}
+            self.dataflow = DataFlow()
             return
         finally:
             self.polled_at = utc_now()
@@ -250,6 +255,31 @@ class NestDAQDevice(BaseDevice):
             self.metrics_error = ""
         except (RedisError, OSError, asyncio.TimeoutError) as exc:
             self.metrics, self.metrics_error = {}, f"メトリクスを読めません: {exc or type(exc).__name__}"
+        await self.check_dataflow()
+
+    async def check_dataflow(self):
+        """Tell when RUNNING processes have no data, and when it comes back."""
+        now = time.monotonic()
+        # Frames are switched on after RUNNING and off before STOP, so a job may rightly be without data.
+        watched = {} if self.job_running() or not self.no_data_seconds else self.instances
+        resumed = self.dataflow.update(watched, self.metrics, now, time.time())
+        run = self.run_info["latest_run_number"]
+        new = {name: entry for name, entry in self.no_data().items() if not entry["told"]}
+        for entry in new.values():
+            entry["told"] = True
+        if new:
+            await self.note("no_data", f"ラン {run}: RUNNING なのにデータが流れていません: " + "、".join(
+                f"{instance}（{describe(entry['kind'], service, entry['empty'])}）"
+                for (service, instance), entry in new.items()), outcome="failed")
+        # Those that merely stopped running, or are no longer watched, did not get their data back.
+        resumed = {name: entry for name, entry in resumed.items() if watched.get(name, {}).get("state") == "RUNNING"
+                   and self.metrics.get(name[1])}
+        if resumed:
+            await self.note("no_data", f"ラン {run}: データが戻りました: " + "、".join(
+                f"{instance}（約 {now - entry['since']:.0f} 秒間なし）" for (_, instance), entry in resumed.items()))
+
+    def no_data(self):
+        return self.dataflow.lasting(self.no_data_seconds, time.monotonic()) if self.no_data_seconds else {}
 
     async def restore_addresses(self):
         """Put back addresses that expired while a process could not reach Redis (see identity.py)."""
@@ -398,6 +428,9 @@ class NestDAQDevice(BaseDevice):
         if type(restore_ip_seconds) not in (int, float) or not (
                 restore_ip_seconds == 0 or 1 <= restore_ip_seconds <= 300):
             raise ValueError("restore_ip_seconds は 1〜300 秒、または 0（書き戻さない）です")
+        no_data_seconds = parameters.get("no_data_seconds", self.no_data_seconds)
+        if type(no_data_seconds) not in (int, float) or not (no_data_seconds == 0 or 3 <= no_data_seconds <= 3600):
+            raise ValueError("no_data_seconds は 3〜3600 秒、または 0（知らせない）です")
         snapshot_devices = device_list(parameters.get("snapshot_devices", self.snapshot_devices), "snapshot_devices")
         hbf_devices = device_list(parameters.get("hbf_devices", self.hbf_devices), "hbf_devices")
         snapshot_dir = parameters.get("snapshot_dir", self.snapshot_dir)
@@ -431,6 +464,7 @@ class NestDAQDevice(BaseDevice):
         self.separator, self.step_timeout, self.auto_increment = separator, float(step_timeout), auto_increment
         self.hook_timeout, self.stop_to_idle = float(hook_timeout), stop_to_idle
         self.restore_ip_seconds, self.restore_checked = float(restore_ip_seconds), None
+        self.no_data_seconds, self.dataflow = float(no_data_seconds), DataFlow()
         self.snapshot_devices, self.hbf_devices = snapshot_devices, hbf_devices
         self.auto_run_enabled, self.auto_run_seconds = auto_run_enabled, auto_run_seconds
         self.snapshot_dir, self.snapshot_stages = snapshot_dir, [stage for stage in HOOKS if stage in snapshot_stages]
@@ -1032,6 +1066,10 @@ class NestDAQDevice(BaseDevice):
             "allowed_dirs": [str(path) for path in allowed_dirs()],
             "without_ip": model.without_ip(self.instances, self.separator),
             "restoring_ip": self.restoring_ip(), "restore_ip_seconds": self.restore_ip_seconds,
+            "no_data_seconds": self.no_data_seconds,
+            "no_data": [{"instance": instance, "kind": entry["kind"], "since": round(entry["at"]),
+                         "text": describe(entry["kind"], service, entry["empty"])}
+                        for (service, instance), entry in self.no_data().items()],
             "summary": model.summarise(self.instances) if self.online else None,
             "run_number": self.run_info["run_number"], "latest_run_number": self.run_info["latest_run_number"],
 
@@ -1043,9 +1081,11 @@ class NestDAQDevice(BaseDevice):
     def status(self):
         if not self.online:
             return DeviceStatus.UNKNOWN
-        if any(item["state"] == "ERROR" for item in self.instances.values()):
+        no_data = self.no_data()
+        if any(item["state"] == "ERROR" for item in self.instances.values()) or any(
+                entry["kind"] == SILENT for entry in no_data.values()):
             return DeviceStatus.CRITICAL
-        if self.job and self.job["status"] == "failed" or model.without_ip(self.instances):
+        if self.job and self.job["status"] == "failed" or no_data or model.without_ip(self.instances):
             return DeviceStatus.WARNING
         return DeviceStatus.HEALTHY
 
