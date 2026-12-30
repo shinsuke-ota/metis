@@ -30,7 +30,7 @@ def redis_url(tmp_path):
 def fake(redis_url):
     processes = []
 
-    def start(*services, stuck=(), vanish=(), blind=(), late=0.0):
+    def start(*services, stuck=(), vanish=(), blind=(), late=0.0, ttl=10, anonymous=False):
         command = [sys.executable, "tests/fake_nestdaq.py", "--redis", redis_url + "/0",
                    "--metrics", redis_url + "/1", *services]
         for name in stuck:
@@ -39,7 +39,7 @@ def fake(redis_url):
             command += ["--vanish", name]
         for name in blind:
             command += ["--blind", name]
-        command += ["--late", str(late)]
+        command += ["--late", str(late), "--ttl", str(ttl)] + ["--anonymous"] * anonymous
         process = subprocess.Popen(command, cwd=ROOT)
         processes.append(process)
         return process
@@ -418,7 +418,7 @@ def test_start_waits_for_what_a_killed_process_left(linked, fake, redis_url):
 
 
 def test_missing_ip_refuses_a_start_and_keeps_an_auto_run_going(daq, fake, redis_url):
-    fake("Sampler=1", "Sink=1")
+    fake("Sampler=1", "Sink=1", anonymous=True)  # nothing tells METIS whose address it would restore
     wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}, "Sink": {"IDLE": 1}})
     health = "daq_service:Sampler:Sampler-0:health"
     redis_cli(redis_url, "hdel", health, "hostIp")
@@ -456,7 +456,7 @@ def test_start_refuses_processes_in_different_states(daq, fake):
 
 
 def test_missing_ip_only_matters_to_connected_services(linked, fake, redis_url):
-    fake("Sampler=1", "Builder=1", "Other=1")
+    fake("Sampler=1", "Builder=1", "Other=1", anonymous=True)
     wait_for(lambda: len(counts(linked)) == 3)
     redis_cli(redis_url, "hdel", "daq_service:Other:Other-0:health", "hostIp")
     assert operate(linked, "start_run", services=["Sampler", "Builder"])[0] == 200
@@ -479,3 +479,91 @@ def test_unlinked_bind_channel_does_not_block_the_next_run(linked, fake, redis_u
         assert operate(linked, "stop_run")[0] == 200
         assert finished(linked, "stop_run")["status"] == "succeeded"
         assert redis_cli(redis_url, "hget", "daq_service:Builder:Builder-0:channel:monitor", "bound") == "1"
+
+
+HEALTH = "daq_service:Sampler:Sampler-0:health"
+
+
+def restored(node):
+    return [entry["detail"] for entry in http("GET", node.url + "/api/operation-log?limit=200")[1]
+            if entry["operation"] == "restore_ip"]
+
+
+def test_auto_run_survives_an_outage_that_expired_the_address(linked, fake, redis_url):
+    fake("Sampler=2", "Builder=1", ttl=2)
+    wait_for(lambda: counts(linked) == {"Sampler": {"IDLE": 2}, "Builder": {"IDLE": 1}})
+    assert operate(linked, "start_run", run_number=5)[0] == 200
+    assert finished(linked, "start_run")["status"] == "succeeded"
+    sent = published(linked)
+
+    redis_cli(redis_url, "sadd", "fake:offline", "Sampler-0")
+    wait_for(lambda: counts(linked) == {"Sampler": {"RUNNING": 1}, "Builder": {"RUNNING": 1}})
+    # The change falls due while Sampler-0 is cut off: it waits instead of going on without it.
+    assert operate(linked, "configure", auto_run_enabled=True, auto_run_seconds=60)[0] == 200
+    redis_cli(redis_url, "set", "run_info:run_start_unix_time", str(int(time.time()) - 120))
+    wait_for(lambda: any("Sampler:Sampler-0" in event["detail"] and "待ちます" in event["detail"]
+                         for event in monitor(linked)["events"]))
+    time.sleep(2)
+    assert published(linked) == sent and redis_cli(redis_url, "exists", HEALTH) == "0"
+
+    redis_cli(redis_url, "srem", "fake:offline", "Sampler-0")
+    job = finished(linked, "auto_run_change")
+    assert job["status"] == "succeeded", job
+    assert monitor(linked)["auto_run_enabled"] is True and monitor(linked)["latest_run_number"] == 6
+    assert len(restored(linked)) == 1 and "Sampler:Sampler-0" in restored(linked)[0]
+    health = redis_cli(redis_url, "hgetall", HEALTH).split()
+    assert {"hostIp", "127.0.0.1", "uuid", "instanceID", "serviceName", "createdTime", "hostName"} <= set(health)
+    assert 0 < int(redis_cli(redis_url, "ttl", HEALTH)) <= 2
+
+
+def test_restores_an_address_that_was_put_back_by_hand_before(daq, fake, redis_url):
+    process = fake("Sampler=1", ttl=2)
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}})
+    process.terminate()
+    process.wait(10)
+    wait_for(lambda: counts(daq) == {})
+    # A process METIS never saw complete: no startup fields except the address set by hand.
+    presence = HEALTH.replace("health", "presence")
+
+    def keep(uuid, *fields):
+        redis_cli(redis_url, "del", HEALTH)
+        redis_cli(redis_url, "hset", HEALTH, "uptime", "1", *fields)
+        redis_cli(redis_url, "expire", HEALTH, "60")
+        redis_cli(redis_url, "setex", presence, "60", uuid)
+        redis_cli(redis_url, "setex", HEALTH.replace("health", "fair-mq-state"), "60", "RUNNING")
+    keep("second")
+    # Not the process that was remembered: the old address must not be given to it.
+    wait_for(lambda: monitor(daq)["without_ip"] == ["Sampler:Sampler-0"])
+    time.sleep(2)
+    assert redis_cli(redis_url, "hexists", HEALTH, "hostIp") == "0" and restored(daq) == []
+
+    redis_cli(redis_url, "hset", HEALTH, "hostIp", "10.0.0.2")
+    wait_for(lambda: not monitor(daq)["without_ip"])
+    time.sleep(1.5)
+    keep("second")
+    assert wait_for(lambda: redis_cli(redis_url, "hget", HEALTH, "hostIp")) == "10.0.0.2"
+    wait_for(lambda: restored(daq))
+
+
+def test_restore_refuses_dead_replaced_and_everlasting_keys(redis_url):
+    """The script itself, for changes between METIS reading a process and writing to it."""
+    import redis
+    from devices.nestdaq.identity import RESTORE
+    client = redis.Redis.from_url(redis_url + "/0", decode_responses=True)
+
+    def attempt():
+        return client.eval(RESTORE, 2, "h", "p", "mine", "uuid", "mine", "hostIp", "10.0.0.1")
+    client.set("p", "mine")
+    assert attempt() == 0 and not client.exists("h")  # expired: not created again
+    client.hset("h", "uptime", "1")
+    assert attempt() == 0  # would never expire
+    client.expire("h", 60)
+    client.set("p", "other")
+    assert attempt() == 0  # replaced
+    client.delete("p")
+    assert attempt() == 0  # gone
+    client.set("p", "mine")
+    client.hset("h", "hostIp", "10.0.0.9")
+    assert attempt() == 0 and client.hget("h", "hostIp") == "10.0.0.9"  # never overwritten
+    client.hdel("h", "hostIp")
+    assert attempt() == 1 and client.hget("h", "hostIp") == "10.0.0.1" and client.ttl("h") > 0

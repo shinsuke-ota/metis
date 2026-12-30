@@ -340,7 +340,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
     <p v-if="data.error" class="nestdaq-error">{{ data.error }}</p>
     <p v-if="data.metrics_error" class="nestdaq-error">{{ data.metrics_error }}</p>
     <p v-if="online && data.without_ip?.length" class="nestdaq-error" role="alert">
-      IP アドレスが Redis から消えているプロセスがあります: {{ data.without_ip.join(', ') }}。このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。
+      IP アドレスが Redis から消えているプロセスがあります: {{ data.without_ip.join(', ') }}。METIS は消える前の値を控えていないため、自動で書き戻せません。このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。
     </p>
     <p v-if="message" class="nestdaq-message" role="status">{{ message }}</p>
     <p v-if="failure" class="nestdaq-error" role="alert">{{ failure }}</p>

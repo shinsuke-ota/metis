@@ -328,7 +328,7 @@ const dt = '.nestdaq{--surface:#f5f8fb;--raised:#e6edf3;--line:#b9c8d4;--text:#1
       ]),
       s.value.error ? (o(), u("p", mt, a(s.value.error), 1)) : y("", !0),
       s.value.metrics_error ? (o(), u("p", ct, a(s.value.metrics_error), 1)) : y("", !0),
-      m.value && s.value.without_ip?.length ? (o(), u("p", bt, " IP アドレスが Redis から消えているプロセスがあります: " + a(s.value.without_ip.join(", ")) + "。このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。 ", 1)) : y("", !0),
+      m.value && s.value.without_ip?.length ? (o(), u("p", bt, " IP アドレスが Redis から消えているプロセスがあります: " + a(s.value.without_ip.join(", ")) + "。METIS は消える前の値を控えていないため、自動で書き戻せません。このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。 ", 1)) : y("", !0),
       P.value ? (o(), u("p", ft, a(P.value), 1)) : y("", !0),
       L.value ? (o(), u("p", _t, a(L.value), 1)) : y("", !0),
       e("section", ht, [
