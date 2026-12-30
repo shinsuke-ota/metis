@@ -83,8 +83,10 @@ tbody th{font-weight:500}
 .graph .grid{stroke:var(--soft)}
 .graph .cursor{stroke:var(--muted)}
 .graph figcaption{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem 1rem;margin-bottom:.3rem;font-size:.9rem}
-.graph figcaption>button{margin-left:auto}
-.graph figcaption input{width:9rem}
+.graph .vertical{display:flex;flex-wrap:wrap;gap:.4rem;margin-left:auto}
+.graph .plot{position:relative}
+.graph .axis{position:absolute;inset:0 auto 0 0;cursor:ns-resize;touch-action:none;user-select:none}
+.graph .axis:hover{background:#1457800f}
 .graph .unit{color:var(--muted);min-width:3rem}
 .graph i{display:inline-block;width:.8rem;height:.8rem;margin-right:.4rem;border-radius:.2rem;vertical-align:-.05rem}
 .graph .tip{position:absolute;top:0;z-index:1;padding:.4rem .6rem;border:1px solid var(--line);border-radius:.4rem;background:#fff;box-shadow:0 2px 8px #1233;font-size:.85rem;pointer-events:none;white-space:nowrap}
