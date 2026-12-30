@@ -27,12 +27,12 @@ from devices import programs
 from devices.registry import PLUGINS, create_device
 from state_policy import STATES, evaluate
 from history_import import check_file
-from history_store import HistoryStore, check_target
+from history_store import DatabaseError, HistoryStore, check_target
 from value_history import ValueHistory
 import summary_layout
 from devices.readings import Readings, sources
 from summary_page import MAX_SERIES, Summary
-from trends import KEEP, Trends
+from trends import KEEP, LONGEST, Trends
 
 ROOT = Path(__file__).resolve().parent
 METIS_VERSION = "0.1.0"
@@ -1013,9 +1013,11 @@ async def get_readings(channels: bool = False):
 
 
 @app.get("/api/trends")
-async def get_trends(series: list[str] = Query(max_length=MAX_SERIES), span: int = Query(3600, ge=60, le=KEEP)):
+async def get_trends(series: list[str] = Query(max_length=MAX_SERIES), span: int = Query(3600, ge=60, le=KEEP),
+                     start: float | None = Query(None, ge=0, le=1e11), end: float | None = Query(None, ge=0, le=1e11)):
     """Points [time, mean, low, high] of readings, with null where values are missing.
 
+    The latest ones, or with start and end (seconds since the epoch) those of a chosen time.
     complete is false while older values are still being taken from the monitor history: ask again.
     """
     now, history = time(), node.value_history
@@ -1023,6 +1025,20 @@ async def get_trends(series: list[str] = Query(max_length=MAX_SERIES), span: int
                     in sources(name, history.names.channels if history else {})] for name in series}
     names = {part[2] for found in parts.values() for part in found}
     recent = node.trends.snapshot(names)
+    chosen = start is not None or end is not None
+    if chosen and (start is None or end is None or not 1 <= end - start <= LONGEST):
+        raise HTTPException(422, "期間は 1 秒から 366 日までで、開始と終了の両方を指定してください")
+
+    def look():
+        return {"now": end, "span": end - start, "complete": True, "series": {
+            name: node.trends.window(history, found, start, end, now) if history else
+            node.trends.points(found, recent, end - start, now, end) for name, found in parts.items()}}
+    if chosen:
+        try:
+            return await asyncio.to_thread(look)
+        except DatabaseError as error:
+            log.warning("could not read the monitor history for a graph: %s", error)
+            raise HTTPException(503, "監視履歴を読めません") from None
 
     def read():
         complete = node.trends.fill(history, sorted(names), now - span, now) if history else True

@@ -157,6 +157,7 @@ def number_and_text(value):
 
 
 class SqliteDatabase:
+    all_minutes = "sample_1m"
     errors = (sqlite3.Error, OSError)
     refused = ()  # errors that writing the same batch again would only repeat
     SCHEMA = """
@@ -299,6 +300,7 @@ DROP TABLE series_without_unit;
 
 class PostgresDatabase:
     """TimescaleDB compresses, sums up minutes and removes old samples by itself."""
+    all_minutes = "all_minutes"
     SCHEMA = f"""
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 CREATE TABLE IF NOT EXISTS series (

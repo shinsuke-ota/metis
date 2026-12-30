@@ -18,16 +18,19 @@ observe() is called on the event loop and only queues; flush() does the work in 
 import json
 import logging
 import math
+from bisect import bisect_right
+from statistics import median_low
 from threading import Lock
 from time import time
 
 from channel_names import ChannelNames
 from history_import import Importer
-from history_store import Batch, group_of
+from history_store import MINUTE, Batch, group_of
 from operation_log import redact
 from units import Past, beside, convert_all
 
 LOG = logging.getLogger(__name__)
+MISSED = 3_000  # ms without a reading that past(exact=True) leaves out, or three times the usual interval
 SHORTEST_GAP = 10_000  # ms without a reading before a period ends, or three times the usual interval
 UNKNOWN_GAP = 180_000  # the same while the usual interval is not known yet; AMANEQ may be read once a minute
 SAME = object()  # observed again without a change
@@ -382,11 +385,15 @@ class ValueHistory:
 
     # ----- the past of single values -----
 
-    def past(self, device_id, items, start, end):
+    def past(self, device_id, items, start, end, exact=False, step=0, column="mean"):
         """[(from, until, {item: value})] of the items and what is below them, in seconds and in order.
 
         Times without a record are left out, and so is everything when none of the items is known.
         Numbers are in units without a prefix.
+
+        exact: also leave out where single readings are missing, too few to end a period.
+        step: for long times, take one value per step (ms, whole minutes) from the minutes, which are kept
+        for longer than the readings: their mean, low or high, as column says.
         """
         start, end = round(start * 1000), round(end * 1000)
         events = []  # (when, item, value or None)
@@ -402,7 +409,7 @@ class ValueHistory:
                     FROM read_period WHERE device_id = ? AND from_ms < ? ORDER BY from_ms""",
                     (device_id, end)) if names else ():
                 periods.setdefault(group, []).append((since, until, interval))
-            stops = {}  # the groups of an item -> when it was no longer read
+            starts, stops = {}, {}  # the groups of an item -> when it was no longer read
             for series, (item, unit) in names.items():
                 groups = tuple(sorted((group for group in periods if group_of(item, (group,)) is not None),
                                       key=len, reverse=True))
@@ -410,14 +417,26 @@ class ValueHistory:
                     # Changes can be noticed while the group is not read, as long as the node sees the device.
                     stops[groups] = {*unread([periods[group] for group in groups], self.until or end),
                                      *unread([periods.get("", [])], self.until or end)}
+                    starts[groups] = begun([periods[group] for group in groups], periods.get("", []), self.until or end)
                 events += [(at, item, None) for at in stops[groups] if start < at < end]
                 # What it was at the start, if it was being read then, and everything after that.
                 since = max((at for at in stops[groups] if at <= start), default=0)
                 for table, columns in (("change", "at_ms, number, text"), ("sample", "at_ms, value, NULL")):
-                    rows = run(f"""SELECT {columns} FROM {table} WHERE series = ? AND at_ms >= ? AND at_ms < ?
-                        ORDER BY at_ms DESC LIMIT 1""", (series, since, start))
-                    rows += run(f"SELECT {columns} FROM {table} WHERE series = ? AND at_ms >= ? AND at_ms < ?",
-                                (series, start, end))
+                    if step and table == "sample":
+                        rows = self.steps(run, series, since, start, end, step, column)
+                        rows = at_starts(rows, step, sorted(starts[groups]), sorted(stops[groups]))
+                    else:
+                        rows = run(f"""SELECT {columns} FROM {table} WHERE series = ? AND at_ms >= ? AND at_ms < ?
+                            ORDER BY at_ms DESC LIMIT 1""", (series, since, start))
+                        which, parameters = "series = ? AND at_ms >= ? AND at_ms < ?", (series, start, end)
+                        if step:  # the last change in each step
+                            which = f"""series = ? AND at_ms IN (SELECT max(at_ms) FROM {table} WHERE {which}
+                                GROUP BY at_ms / {step})"""
+                            parameters = series, *parameters
+                        rows += run(f"SELECT {columns} FROM {table} WHERE {which}", parameters)
+                        if exact and table == "sample":
+                            events += [(at, item, None) for at in missed([row[0] for row in rows],
+                                                                         min(end, self.until or end))]
                     if unit or not rows:
                         events += [(at, item, number if text is None else text) for at, number, text in rows]
                         continue
@@ -425,7 +444,8 @@ class ValueHistory:
                         WHERE device_id = ? AND item = ? AND at_ms < ? ORDER BY at_ms""",
                         (device_id, beside(item), end)) if beside(item) else ())
                     events += [(at, item, past(at, number if text is None else text)[0]) for at, number, text in rows]
-        events.sort(key=lambda event: event[0])
+        # A value from the moment it was given up counts.
+        events.sort(key=lambda event: (event[0], event[2] is not None))
         found, values = [], {}
         for index, (at, item, value) in enumerate(events):
             if value is None:
@@ -439,6 +459,63 @@ class ValueHistory:
                     continue
                 found.append((at / 1000, after / 1000, dict(values)))
         return found
+
+    def steps(self, run, series, since, start, end, step, column):
+        """[(at, number, None)] with one number per step, from the minutes and what is not summed up yet."""
+        table, first = self.store.database.all_minutes, start // step * step
+        inside = "series = ? AND at_ms >= ? AND at_ms < ?"
+        total = {"mean": "sum(mean * reads) / sum(reads)", "low": "min(low)", "high": "max(high)"}[column]
+        rows = run(f"SELECT at_ms, {column}, NULL FROM {table} WHERE {inside} ORDER BY at_ms DESC LIMIT 1",
+                   (series, since, first))
+        rows += run(f"""SELECT at_ms / {step} * {step}, {total}, NULL FROM {table} WHERE {inside}
+            GROUP BY at_ms / {step} * {step}""", (series, first, end))
+        last = run(f"SELECT max(at_ms) FROM {table} WHERE {inside}", (series, first, end))[0][0]
+        total = {"mean": "avg(value)", "low": "min(value)", "high": "max(value)"}[column]
+        rows += run(f"SELECT min(at_ms), {total}, NULL FROM sample WHERE {inside} GROUP BY at_ms / {step}",
+                    (series, first if last is None else last + MINUTE, end))
+        return rows
+
+
+def missed(times, end):
+    """[when a value was given up, in ms] where readings are missing between the times of the readings."""
+    times = sorted(times)
+    waits = [after - before for before, after in zip(times, times[1:])]
+    if len(waits) < 3:
+        return []
+    usual = median_low(waits)
+    longest = max(MISSED, 3 * usual)
+    return [at + usual for at, wait in zip(times, [*waits, end - times[-1]]) if wait > longest]
+
+
+def begun(groups, others, newest):
+    """{when a value was read again, in ms}, for the same arguments as unread().
+
+    others: the periods of what is read with nothing else. The end of one also ends the values of
+    groups that go on being read, so its start is one for those as well.
+    """
+    found, limit = set(), None
+    for periods in groups:
+        found |= {since for since, _, _ in periods if limit is None or since < limit}
+        if periods:
+            limit = periods[0][0] if limit is None else min(limit, periods[0][0])
+    starts, stops = sorted(found), sorted(unread(groups, newest))
+    return found | {since for since, _, _ in others if being_read(since, starts, stops)}
+
+
+def being_read(at, starts, stops):
+    start, stop = bisect_right(starts, at), bisect_right(stops, at)
+    return bool(start) and (not stop or starts[start - 1] >= stops[stop - 1])
+
+
+def at_starts(rows, step, starts, stops):
+    """Rows for whole steps, moved to when reading began if that was within the step."""
+    found = []
+    for at, number, text in rows:
+        within = starts[bisect_right(starts, at):bisect_right(starts, at + step - 1)]
+        if not within or being_read(at, starts, stops):
+            found.append((at, number, text))
+        found += [(since, number, text) for since in within]
+    return found
 
 
 def unread(groups, newest):
