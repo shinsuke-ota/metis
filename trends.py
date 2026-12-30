@@ -2,7 +2,8 @@
 
 Every second is kept in memory for an hour. Ten-second means with their lowest and highest value go
 to an SQLite file of their own for a week, so graphs survive a restart. This is a display buffer of
-the node that serves the page; the measurement record is the monitor history.
+the node that serves the page; the measurement record is the monitor history. Graphs of a chosen time
+are drawn from that record itself (window()), so that short gaps can be seen.
 """
 import logging
 import math
@@ -14,7 +15,7 @@ from threading import Lock
 from time import monotonic, time
 
 from devices.readings import finite, stored
-from history_store import DatabaseError
+from history_store import KEEP_DAYS, MINUTE, DatabaseError
 
 LOG = logging.getLogger(__name__)
 SECONDS = 3600
@@ -23,6 +24,9 @@ KEEP = 8 * 86400
 CHUNK = 6 * 3600  # read from the history at once
 PATIENCE = 2  # seconds a request may spend on that; the next one goes on
 POINTS = 360  # drawn across the width of a graph
+WINDOW_POINTS = 720  # the same for a chosen time
+EXACT = 2 * 3600  # seconds of a chosen time up to which every reading is looked at, not the minutes
+LONGEST = 366 * 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS trend_series (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS trend (
@@ -32,9 +36,8 @@ CREATE TABLE IF NOT EXISTS trend (
 """
 
 
-def means(past, places):
-    """Ten-second (start, mean, low, high) of a reading, each value weighted by how long it lasted."""
-    result, bucket, seconds, total, low, high = [], None, 0.0, 0.0, 0.0, 0.0
+def numbers(past, places):
+    """(start, end, number) of a reading, from what the history had at its places."""
     for start, end, items in past:
         value = None
         for place in places:
@@ -46,8 +49,14 @@ def means(past, places):
                 # "" is the item itself; what is below it is named without the first slash.
                 value = place.number({name.removeprefix("/"): found for name, found in below.items()})
                 break
-        if not finite(value):
-            continue
+        if finite(value):
+            yield start, end, value
+
+
+def means(past, places):
+    """Ten-second (start, mean, low, high) of a reading, each value weighted by how long it lasted."""
+    result, bucket, seconds, total, low, high = [], None, 0.0, 0.0, 0.0, 0.0
+    for start, end, value in numbers(past, places):
         while start < end:
             at = int(start // BUCKET) * BUCKET
             if at != bucket:
@@ -64,6 +73,27 @@ def means(past, places):
     return result
 
 
+def stretches(found, step):
+    """[[(start, end, mean, low, high)]] per step of (start, end, number), a list for each time without a gap."""
+    result, last = [], None  # last: when the number before this one ended
+    for start, end, value in found:
+        if last is None or start > last:
+            result.append([])
+        last = end
+        while start < end:
+            until = min(end, (start // step + 1) * step)
+            if until <= start:  # rounding, right before a step
+                until = end
+            steps = result[-1]
+            if steps and steps[-1][0] // step == start // step:
+                since, before, total, low, high = steps[-1]
+                steps[-1] = since, until, total + value * (until - start), min(low, value), max(high, value)
+            else:
+                steps.append((start, until, value * (until - start), value, value))
+            start = until
+    return [[(start, end, total / (end - start), low, high) for start, end, total, low, high in steps] for steps in result]
+
+
 class Trends:
     def __init__(self, path):
         self.path = Path(path)
@@ -75,6 +105,7 @@ class Trends:
         self.history = None  # the ValueHistory that was read, with the files it has taken over, and what of it: series -> [from, until]
         self.filled = {}
         self.filling = Lock()
+        self.looking = Lock()  # one chosen time at a time: reading it takes the processor
         self.ready = False
 
     def database(self):
@@ -192,16 +223,46 @@ class Trends:
             LOG.exception("Could not read trends from %s", self.path)
             return []
 
-    def points(self, sources, recent, span, now):
+    def window(self, history, sources, start, end, now):
+        """points() for a chosen time, from the monitor history. Blocking: run it in a thread.
+
+        Lines begin and end where the readings did, not at the next step.
+        """
+        step = (end - start) / WINDOW_POINTS
+        exact = end - start <= EXACT and start > now - KEEP_DAYS * 86400
+        minutes = 0 if exact else max(1, math.ceil(step / 60)) * MINUTE
+
+        def look(column):
+            for since, until, name in sources:
+                device_id, _, key = name.partition("/")
+                places = stored(key)
+                items = {item for place in places for item in (place.item, place.online) if item}
+                first, last = max(start, since or 0), end if until is None else min(end, until)
+                if first < last:
+                    yield from numbers(history.past(device_id, items, first, last, exact, minutes, column), places)
+        with self.looking:
+            found = [stretches(look(column), minutes / 1000 or step) for column in
+                     (("mean",) if exact else ("mean", "low", "high"))]
+        result = []
+        for lines in zip(*found):
+            if result:
+                result.append(None)
+            points = [[(mean[0] + mean[1]) / 2, mean[2], min(low[2:]), max(high[2:])]
+                      for mean, low, high in zip(lines[0], lines[0 if exact else 1], lines[0 if exact else 2])]
+            result += [[lines[0][0][0], *points[0][1:]], *points, [lines[0][-1][1], *points[-1][1:]]]
+        return result
+
+    def points(self, sources, recent, span, now, end=None):
         """[time, mean, low, high] across the span, with None where values are missing.
 
-        sources: [(from, until, name)] in order, with None for no limit; recent: what snapshot() gave.
+        sources: [(from, until, name)] in order, with None for no limit; recent: what snapshot() gave;
+        end: of the span, unless it is now.
         """
-        found = []
+        found, end = [], now if end is None else end
         for since, until, name in sources:
-            start, end = max(now - span, since or 0), now if until is None else min(now, until)
-            if start < end:
-                found += self.found(name, recent[name], span, start, end, now)
+            first, last = max(end - span, since or 0), end if until is None else min(end, until)
+            if first < last:
+                found += self.found(name, recent[name], span, first, last, now)
         return self.thinned(found, span)
 
     def found(self, name, recent, span, start, end, now):

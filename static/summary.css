@@ -69,6 +69,15 @@ tbody th{font-weight:500}
 .graph figure{margin:0;position:relative}
 .graph figure+figure{margin-top:.8rem}
 .graph svg{display:block}
+.graph:not(.compact) svg{cursor:crosshair;touch-action:pan-y;user-select:none}
+.graph .gap{fill:#f6d9a8;background:#f6d9a8}
+.graph .marked{fill:var(--accent);opacity:.15}
+.graph .controls,.graph form{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .5rem;font-size:.9rem}
+.graph .controls{margin-bottom:.6rem}
+.graph form{flex-basis:100%;gap:.4rem 1rem}
+.graph .controls button,.graph .controls select,.graph .controls input{padding:.25rem .6rem;border:1px solid #8fa5b2;border-radius:.4rem;background:#fff}
+.graph .controls button.primary{background:var(--accent)}
+.graph [role=alert]{color:#a32526;font-weight:600}
 .graph text{font-size:12px;fill:var(--muted)}
 .graph .grid{stroke:var(--soft)}
 .graph .cursor{stroke:var(--muted)}
