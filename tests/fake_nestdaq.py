@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import json
 import random
+import uuid
 
 import redis.asyncio as aioredis
 
@@ -24,6 +25,8 @@ class Instance:
         self.service, self.id = service, f"{service}-{index}"
         self.state = "IDLE"
         self.blind = False  # overlooks one peer in INIT DEVICE
+        self.uuid = str(uuid.uuid4())
+        self.anonymous = False  # started with its own --id: nestdaq then has no presence key
         self.late = 0.0  # seconds between showing BOUND and publishing its addresses
 
     def key(self, name):
@@ -34,6 +37,16 @@ async def set_state(client, metrics, instance, state, ttl):
     instance.state = state
     await client.setex(instance.key("fair-mq-state"), ttl, state)
     await metrics.hset("metrics:state", instance.id, state)
+
+
+async def renew(client, instance, ttl):
+    """DaqServicePlugin::ResetTtl: everything but what Register wrote to the health key."""
+    await client.hset(instance.key("health"), mapping={"updatedTime": "2026-12-21 00:00:00", "uptime": "1000"})
+    if not instance.anonymous:
+        await client.setex(instance.key("presence"), ttl, instance.uuid)
+    await client.setex(instance.key("fair-mq-state"), ttl, instance.state)
+    await client.setex(instance.key("updatedTime"), ttl, "2026-12-21 00:00:00")
+    await client.expire(instance.key("health"), ttl)
 
 
 async def links(client, instance):
@@ -100,30 +113,34 @@ async def transition(client, metrics, instance, command, delay, ttl):
         await set_state(client, metrics, instance, "IDLE" if command == "RESET DEVICE" else "DEVICE READY", ttl)
     elif command == "END":
         await asyncio.sleep(delay)
-        await client.delete(instance.key("fair-mq-state"), instance.key("updatedTime"), instance.key("health"))
+        await client.delete(instance.key("fair-mq-state"), instance.key("updatedTime"), instance.key("health"),
+                            instance.key("presence"))
         instance.state = "GONE"
 
 
 async def main(url, metrics_url, services, delay, ttl, stuck, vanish=frozenset(),
-               blind=frozenset(), late=0.0):
+               blind=frozenset(), late=0.0, anonymous=False):
     client = aioredis.Redis.from_url(url, decode_responses=True)
     metrics = aioredis.Redis.from_url(metrics_url or url, decode_responses=True)
     instances = [Instance(service, index) for service, count in services for index in range(count)]
     for instance in instances:
-        instance.blind, instance.late = instance.id in blind, late
+        instance.blind, instance.late, instance.anonymous = instance.id in blind, late, anonymous
         await set_state(client, metrics, instance, "IDLE", ttl)
         await client.hset(instance.key("health"), mapping={"hostName": "localhost", "hostIp": "127.0.0.1",
-                                                            "uptime": "0", "serviceName": instance.service})
+                                                            "uptime": "0", "serviceName": instance.service,
+                                                            "instanceID": instance.id, "uuid": instance.uuid,
+                                                            "createdTime": "2026-12-21 00:00:00"})
+        await renew(client, instance, ttl)
     pubsub = client.pubsub()
     await pubsub.subscribe("daqctl")
 
     async def heartbeat():
         while True:
             for instance in instances:
-                if instance.state == "GONE":
+                # A test cuts a process off from Redis by adding its id to the set fake:offline.
+                if instance.state == "GONE" or await client.sismember("fake:offline", instance.id):
                     continue
-                await client.setex(instance.key("fair-mq-state"), ttl, instance.state)
-                await client.setex(instance.key("updatedTime"), ttl, "2026-12-21 00:00:00")
+                await renew(client, instance, ttl)
                 running = instance.state == "RUNNING"
                 rate = random.uniform(900, 1100) if running else 0.0
                 await metrics.hset("metrics:cpu-stat", instance.id, random.uniform(1, 5) + (40 if running else 0))
@@ -165,9 +182,10 @@ if __name__ == "__main__":
     parser.add_argument("--stuck", action="append", default=[], help="instance id that ignores commands")
     parser.add_argument("--vanish", action="append", default=[], help="instance id that exits on its first command")
     parser.add_argument("--blind", action="append", default=[], help="instance id that overlooks one of its peers")
+    parser.add_argument("--anonymous", action="store_true", help="as if started with --id: no presence key")
     parser.add_argument("--late", type=float, default=0.0, help="seconds from BOUND to publishing the addresses")
     parser.add_argument("services", nargs="+", help="Service=count")
     args = parser.parse_args()
     wanted = [(name, int(count)) for name, _, count in (item.partition("=") for item in args.services)]
     asyncio.run(main(args.redis, args.metrics, wanted, args.delay, args.ttl, set(args.stuck), set(args.vanish),
-                     set(args.blind), args.late))
+                     set(args.blind), args.late, args.anonymous))

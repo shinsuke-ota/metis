@@ -10,7 +10,7 @@
 
 ### 1. NestDAQ の Redis を唯一の正とする
 
-- NestDAQ の状態・ラン番号・トポロジー・パラメータは、NestDAQ 自身が使う Redis のキーとチャネルを直接読み書きします。METIS は写しを持ちません。
+- NestDAQ の状態・ラン番号・トポロジー・パラメータは、NestDAQ 自身が使う Redis のキーとチャネルを直接読み書きします。METIS は写しを持ちません（例外は、書き戻しに使う起動時の情報の控え。2.7）。
 - daq-webctl と同じキーとチャネルを使うので、両方を同時に使えます。どちらから操作しても、もう一方の表示は Redis を通じて追従します。
 - METIS が自分で持つのは、METIS 側の設定（接続先、待ち時間、auto run、スケーラー記録の対象など）と操作ログだけです。
 
@@ -23,6 +23,7 @@
 ### 3. 自動で再試行しない。失敗は理由と一緒に知らせる
 
 - 目的の状態にならない、届かない、スクリプトが失敗した、といった場合は、その場で止めて報告します。自動の再試行や自動修復はしません。
+- 例外は、通信の途切れで Redis から消えた IP アドレスの書き戻しだけです（2.7）。NestDAQ が起動時にしか書かない値で、同じプロセスが動いていることを確かめられ、書き戻さないと次のランを始められないためです。書き戻したことは操作ログに残します。
 - 報告には、どのプロセスがどの状態で止まったかと、次に人がとるべき操作の手がかりを含めます。例: INITIALIZING TASK のまま止まったら、再起動してから「IDLE に戻す」。
 - auto run は失敗したら自分で無効になります。失敗したまま切り替えを繰り返すことはしません。
 - 失敗はメール通知（mail_notify プラグイン）が拾えるよう、監視値の `job` に出します。
@@ -87,7 +88,7 @@
 
 | 種類 | キー・チャネル | 読み書き |
 |---|---|---|
-| プロセスの状態 | `daq_service:<service>:<instance>:fair-mq-state`, `:updatedTime`, `:health` | 読む |
+| プロセスの状態 | `daq_service:<service>:<instance>:fair-mq-state`, `:updatedTime`, `:presence`, `:health` | 読む。`health` の起動時の項目は、消えたときだけ書く |
 | プロセスの接続情報 | `daq_service:<service>:<instance>:channel:*`, `:socket:chans.*` | 読む |
 | 状態遷移コマンド | pub/sub チャネル `daqctl`（`change_state`、`services`、`instances` は `svc:inst` 形式） | 送る |
 | ラン情報 | `run_info:run_number`, `latest_run_number`, `run_comment`, `run_start_unix_time`, `daq_error_status` | 読む・書く |
@@ -109,6 +110,7 @@
 | step_timeout | 60 | 各段階で状態遷移を待つ秒数（1〜3600） |
 | auto_increment | true | 停止後にラン番号を 1 増やす |
 | stop_to_idle | true | 停止時に RESET TASK・RESET DEVICE まで進めて IDLE にする |
+| restore_ip_seconds | 5 | 消えた IP アドレスを確かめて書き戻す間隔（1〜300 秒）。0 なら書き戻さない |
 | hook_timeout | 60 | スクリプトの制限時間（1〜3600 秒） |
 | auto_run_enabled / auto_run_seconds | false / 3600 | auto run（間隔は 60 秒〜7 日） |
 | hbf_devices | なし | heartbeat frame を切り替える AMANEQ デバイスの ID |
@@ -127,6 +129,7 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 | services | サービスごとの状態数と、インスタンスごとの状態・ホスト・CPU・メモリ・レート |
 | run_number, latest_run_number, run_comment, run_start_unix_time, daq_error_status | ラン情報 |
 | without_ip | `health` に `hostIp` のないプロセス |
+| restoring_ip | `without_ip` のうち、次の確認で自動で書き戻す見込みのもの。画面の警告で「自動で書き戻します」と知らせる |
 | topology | endpoint と link |
 | parameters, parameter_notifications, parameters_error | パラメータと、keyspace 通知が有効か |
 | hooks, hook_timeout | スクリプトの設定 |
@@ -189,13 +192,29 @@ METIS は段階を分け、全員が終えるまで次のコマンドを送り�
 | いつ | 確かめること | そろわないとき |
 |---|---|---|
 | 開始前 | 遷移の途中のプロセスがなく、全員が同じ状態にいる | 途中なら step_timeout まで待つ。状態が違えば中止し、「IDLE に戻す」を案内する |
-| 開始前と INITIALIZED | 対象のプロセスと、その接続相手の `health` に `hostIp` がある | 中止し、再起動が必要なプロセスを知らせる。nestdaq は `hostIp` を起動時にしか書かず、欠けたまま接続すると相手が落ちることがある |
+| 開始前と INITIALIZED | 対象のプロセスと、その接続相手の `health` に `hostIp` がある | 書き戻しを試み（下の「消えた IP アドレスの書き戻し」）、それでも欠けていれば中止して、再起動が必要なプロセスを知らせる。欠けたまま接続すると相手が落ちることがある |
 | 開始前（IDLE のとき） | 前回の接続相手の一覧（`channel:<名前>:peer`）が消えている。リンクのない bind チャネルの `channel:<名前>` は nestdaq が消さずに残すので、対象にしない | step_timeout まで待つ。強制終了したプロセスの分は `--max-ttl` で消えるので、step_timeout は `--max-ttl` より長くする |
 | INITIALIZED | 各プロセスの `channel:<名前>:peer` が、いま居る相手のプロセスと過不足なく一致する | CONNECT に進まず中止する |
 | BOUND | bind 側の `bound` が 1、connect 側の `socket:*` にアドレスがある | step_timeout まで待つ |
 
 auto run の切り替えでは、停止の前にも `hostIp` を確かめます。欠けていればランを止めずに切り替えを中止します（次を開始できないとわかっているため）。
 `hostIp` の欠けたプロセスは監視値 `without_ip` にも出し、状態を warning にします。
+
+#### 消えた IP アドレスの書き戻し
+
+nestdaq は `health` の `hostIp` などを起動時に 1 回だけ書き、あとは期限（`--max-ttl`）を延ばすだけです。回線断などで更新が期限より長く途切れるとキーが消え、更新が再開しても `hostIp` のないキーになります。
+METIS は `restore_ip_seconds` ごと（既定 5 秒）と、開始前・INITIALIZED での `hostIp` の確認の直前に、各プロセスの起動時の項目（`uuid`, `hostIp`, `hostName`, `instanceID`, `serviceName`, `createdTime`）を控え、`hostIp` が消えていたら控えから書き戻します。
+
+次のすべてを満たすときだけ書きます。確認と書き込みは Redis のスクリプト（EVAL）で一度に行います。
+
+- `presence` の `uuid`（nestdaq がプロセスごとに作る値）が、控えたときと同じ。再起動したプロセスや、別の計算機で起動したプロセスには、前の IP を書きません。`presence` は動いているプロセスだけが更新するので、止まったプロセスのキーも戻しません。
+- `health` のキーがあり、期限が付いている。キーを新しく作ることも、期限を変えることもしません。
+- `hostIp` がない。今ある値は上書きしません。
+
+`restore_ip_seconds` が 0 なら、控えることも書き戻すこともせず、警告だけ出します。
+
+控えは METIS のメモリにだけあります。METIS の起動前に消えていた IP と、`--id` を指定して起動したプロセス（`presence` がない）は書き戻せず、これまでどおり警告します。手で `hostIp` を入れたプロセスは、それ以降の途切れでは書き戻します。
+ほかに途切れで消えるのは `channel:*` と `socket:*` ですが、次の INIT DEVICE 以降でプロセスが書き直すので、書き戻しません。
 
 ### 2.8 その他の操作
 
@@ -216,6 +235,7 @@ auto run の切り替えでは、停止の前にも `hostIp` を確かめます�
 - すべてのプロセスが RUNNING で、`run_start_unix_time` から設定した間隔以上たつと、ジョブ `auto_run_change` が「停止（番号 +1）→ 開始」を行います。手順は手動のときと同じです。
 - 失敗したら auto run を無効にして保存します。
 - RUNNING でなければ切り替えません。
+- 直近 300 秒以内に見えていたプロセスが Redis から消えている間は、切り替えを待ちます。回線断の間に、つながっているプロセスだけで切り替えてしまうのを防ぐためです。300 秒たっても戻らなければ、終了したものとして切り替えます。
 
 ### 2.10 デバイスパラメータ
 
@@ -238,6 +258,7 @@ auto run の切り替えでは、停止の前にも `hostIp` を確かめます�
 
 - 遷移の途中で止まったプロセスは、METIS からは戻せません。プロセスの再起動が必要です（AmQStrTdcSampler と STFBuilder の FEMInfo のやりとりは時間切れがありません）。
 - DEVICE READY は接続処理を終えたという意味で、TCP がつながったことまでは Redis からわかりません。接続後に切れた場合は INIT TASK の待ち時間切れとして現れます。
+- Redis との TCP 接続そのものが切れると、NestDAQ のプロセスはコマンドの受信をやめたまま、状態の更新だけを再開することがあります（DaqServicePlugin::SubscribeToDaqCommand）。この場合は次の停止が時間切れになり、プロセスの再起動が必要です。
 - 時刻の比較は METIS のノードの時計で行います。Redis 側の `updatedTime` の時刻ずれは、待ち時間に影響しません。
 
 ### 2.14 試験
