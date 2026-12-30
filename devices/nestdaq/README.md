@@ -17,13 +17,14 @@
 | auto_increment | true | ラン停止後に `run_info:run_number` を 1 増やす（daq-webctl の Auto increment と同じ） |
 | stop_to_idle | true | 停止時に STOP の後 RESET TASK・RESET DEVICE まで進めて IDLE にする（以前の metis_vue と同じ） |
 | restore_ip_seconds | 5 | Redis から消えた IP アドレスを確かめて書き戻す間隔（秒、1〜300）。0 なら書き戻さず警告だけ出す |
+| no_data_seconds | 10 | RUNNING のプロセスにデータが流れないまま、この秒数（3〜3600）が過ぎたら知らせる。0 なら知らせない |
 | hook_timeout | 60 | pre/post スクリプトの制限時間（秒） |
 
 ## 監視値 `nestdaq`
 
 1 秒ごとに `daq_service:<service>:<instance>:fair-mq-state` などを読み、サービスごとの状態数、各プロセスの状態・ホスト・CPU・メモリ・メッセージレート（`metrics:cpu-stat`、`metrics:ram-stat`、`metrics:num-msg`、`metrics:mb`）、ラン番号、トポロジー（5 秒ごと）を流します。監視履歴には、これらの監視値がすべて入ります。
 
-状態判定: Redis に届かなければ `unknown`、ERROR のプロセスがあれば `critical`、直前のラン開始・停止ジョブが失敗していれば `warning`（IP アドレスが Redis から消えたプロセスがあるときも `warning`）、それ以外は `healthy`。
+状態判定: Redis に届かなければ `unknown`、ERROR のプロセスか、RUNNING なのにデータを出していない源（Sampler など、入力のないプロセス）があれば `critical`（途中のプロセスだけなら `warning`）、直前のラン開始・停止ジョブが失敗していれば `warning`（IP アドレスが Redis から消えたプロセスがあるときも `warning`）、それ以外は `healthy`。
 
 ## 操作
 

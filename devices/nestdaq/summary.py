@@ -1,5 +1,6 @@
 """NestDAQ on the summary page: one card per NestDAQ, with its run and services."""
 from devices.summary import DEFAULTS, card, checks, fact, facts, number, row, table, text, total
+from .dataflow import SILENT
 
 ORDER = 10
 JOBS = {"start_run": "ラン開始", "stop_run": "ラン停止", "run_hook": "スクリプト実行",
@@ -77,6 +78,10 @@ def problems(device):
     failed = [i["instance"] for s in data.get("services", []) for i in s["instances"] if i["state"] == "ERROR"]
     if failed:
         found.append(("error", "critical", f"ERROR のプロセス：{'、'.join(failed)}"))
+    stopped = data.get("no_data") or []
+    if stopped:
+        found.append(("no_data", "critical" if any(item["kind"] == SILENT for item in stopped) else "warning",
+                      "RUNNING なのにデータがない：" + "、".join(f"{item['instance']}（{item['text']}）" for item in stopped)))
     job = data.get("job") or {}
     if job.get("status") == "failed":
         found.append((f"job:{job.get('id')}", "warning",
