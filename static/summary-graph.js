@@ -21,7 +21,9 @@ function ticks(low, high, count) {
   const power = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 5, 10].map(n => n * power).find(n => n >= raw * 0.999);
   const found = [];
-  for (let i = Math.ceil(low / step - 1e-9); i * step <= high + step * 1e-9; i++) found.push(i * step + 0);  // + 0 turns -0 into 0
+  // Counted, because adding 1 to the huge multiples of a range next to rounding noise changes nothing.
+  const first = Math.ceil(low / step - 1e-9);
+  for (let i = 0; i <= count + 1 && (first + i) * step <= high + step * 1e-9; i++) found.push((first + i) * step + 0);  // + 0 turns -0 into 0
   return {found, digits: Math.min(8, Math.max(0, -Math.floor(Math.log10(step) + 1e-9)))};
 }
 function timeTicks(start, end, count) {
@@ -272,8 +274,8 @@ export const Graph = defineComponent({
       const tipLeft = at === null ? 0 : x(at);
       // The line is the mean of a while; a mark may come from an extreme that the mean does not show.
       const within = p => p[1] >= ends[0] && p[1] <= ends[1];
-      const extreme = p => !within(p) ? '' : p[3] > ends[1] ? `（最大 ${number(p[3] * scale.factor, digits)}）`
-        : p[2] < ends[0] ? `（最小 ${number(p[2] * scale.factor, digits)}）` : '';
+      const extreme = p => [[p[3] > ends[1] && p[3] !== p[1], '最大', p[3]], [p[2] < ends[0] && p[2] !== p[1], '最小', p[2]]]
+        .filter(([beyond]) => beyond).map(([, name, value]) => `（${name} ${number(value * scale.factor, digits)}）`).join('');
       const open = axisForm.value?.index === index;
       return h('figure', {key: index}, [
         props.compact ? null : h('figcaption', [h('span', {class: 'unit'}, scale.unit),
