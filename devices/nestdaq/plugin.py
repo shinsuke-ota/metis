@@ -271,9 +271,6 @@ class NestDAQDevice(BaseDevice):
             await self.note("no_data", f"ラン {run}: RUNNING なのにデータが流れていません: " + "、".join(
                 f"{instance}（{describe(entry['kind'], service, entry['empty'])}）"
                 for (service, instance), entry in new.items()), outcome="failed")
-        # Those that merely stopped running, or are no longer watched, did not get their data back.
-        resumed = {name: entry for name, entry in resumed.items() if watched.get(name, {}).get("state") == "RUNNING"
-                   and self.metrics.get(name[1])}
         if resumed:
             await self.note("no_data", f"ラン {run}: データが戻りました: " + "、".join(
                 f"{instance}（約 {now - entry['since']:.0f} 秒間なし）" for (_, instance), entry in resumed.items()))

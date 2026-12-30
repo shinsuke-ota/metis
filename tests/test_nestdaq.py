@@ -623,6 +623,18 @@ def test_dataflow_tells_where_the_data_stops():
     assert kinds(42, good) == {} and kinds(43, bad) == {}  # a short return starts the count again
     assert kinds(60, bad) and kinds(61, {}) == {}  # metrics cannot be read: nothing is known
 
+    def told():
+        flow.update(instances, bad, 70, 70)
+        for entry in flow.stopped.values():
+            entry["told"] = True
+    told()
+    assert flow.update(instances, {**bad, "A": {"cpu": 3.0, "channels": {}}}, 71, 71) == {}  # its rates are missing
+    told()
+    assert ("AmQStrTdcSampler", "A") in flow.update(instances, good, 72, 72)
+    told()
+    stopped = {name: {"state": "READY"} for name in instances}
+    assert flow.update(stopped, good, 73, 73) == {}  # not running: the last rates mean nothing
+
 
 def test_running_without_data_is_reported_until_it_returns(daq, fake, redis_url):
     fake("AmQStrTdcSampler=2", "Sink=1")

@@ -43,13 +43,19 @@ class DataFlow:
         self.passed = set()  # processes that have put out data: only these can be BLOCKED
 
     def update(self, instances, metrics, now, at):
-        """Take in one reading of processes that should have data; an empty one forgets all."""
-        found = {}
+        """Take in one reading of processes that should have data; an empty one forgets all.
+
+        Returns the reported processes whose data came back: seen flowing, not merely no longer seen.
+        """
+        found, flowing = {}, set()
         for (service, instance), item in instances.items():
             channels = metrics.get(instance, {}).get("channels", {})
             if any(channel.get("mb_out") for channel in channels.values()):
                 self.passed.add((service, instance))
             kind = classify(channels) if item["state"] == "RUNNING" else None
+            if item["state"] == "RUNNING" and kind is None and any(
+                    channel.get("mb_in") or channel.get("mb_out") for channel in channels.values()):
+                flowing.add((service, instance))
             # A filter that lets nothing pass, or an output nobody reads, is not a fault.
             if kind is None or kind == BLOCKED and (service, instance) not in self.passed:
                 continue
@@ -57,7 +63,7 @@ class DataFlow:
             entry["kind"] = kind
             entry["empty"] = entry["empty"] or any(channel.get("msg_out") for channel in channels.values())
             found[(service, instance)] = entry
-        resumed = {name: entry for name, entry in self.stopped.items() if entry["told"] and name not in found}
+        resumed = {name: entry for name, entry in self.stopped.items() if entry["told"] and name in flowing}
         self.stopped = found
         return resumed
 
