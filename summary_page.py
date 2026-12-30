@@ -11,7 +11,7 @@ from time import time
 
 from devices.readings import Readings, Unavailable, channel_readings, channel_series, sources
 from devices.registry import PLUGINS
-from devices.summary import (SPANS, Options, card, device_cell, graph, row, select, series_field, state_cell, table, text,
+from devices.summary import (SPANS, Options, card, device_cell, graph, limits_field, row, select, series_field, state_cell, table, text,
                              worst)
 from summary_layout import CardLayout
 
@@ -192,7 +192,10 @@ class Summary:
                 label = found[0] if own else f"{device_id.split(':')[-1]} {found[0]}"
                 self.known_series[name] = (label, found[1])
             series.append((name, *self.known_series.get(name, (name, ""))))
-        blocks = [graph(series, Options(layout.options).span())] if series else [
+        options = Options(layout.options)
+        limits = {unit: options.limits(unit) for unit in {unit for _, _, unit in series}}
+        limits = {unit: ends for unit, ends in limits.items() if ends != (None, None)}
+        blocks = [graph(series, options.span(), limits)] if series else [
             text("右の設定で、グラフにする値を選んでください")]
         return {"title": "グラフ", "subtitle": "", "wide": True, "state": None, "device_id": None, "blocks": blocks}
 
@@ -241,7 +244,9 @@ class Summary:
     def fields(self, layout, devices):
         """What the editor offers for a card, as declared by its plugin."""
         if layout.source == GRAPH:
-            return [series_field("series", "グラフにする値"), select("span", "期間", SPANS)]
+            units = dict.fromkeys(self.known_series.get(name, ("", ""))[1] for name in self.graph_series(layout))
+            return [series_field("series", "グラフにする値"), select("span", "期間", SPANS),
+                    *(limits_field(unit, f"縦軸の範囲（{unit or '単位なし'}）") for unit in units)]
         build = getattr(MODULES.get(layout.source), "options", None)
         try:
             return build(self.members(layout, devices)) if build else []

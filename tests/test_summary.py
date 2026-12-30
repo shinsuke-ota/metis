@@ -160,6 +160,21 @@ def test_card_options():
     assert cells(daq, 1) == [] and [i["label"] for i in daq["blocks"][0]["items"]] == ["ラン番号", "状態"]
 
 
+def test_vertical_limits_of_a_graph(nodes):  # noqa: F811
+    limits = lambda **typed: Options({f"{end}:Hz": value for end, value in typed.items()}).limits("Hz")
+    assert limits() == (None, None) and limits(max="1e3") == (None, 1000) and limits(min="-0.5", max="2") == (-0.5, 2)
+    assert limits(min="5", max="5") == limits(max="nan") == limits(max="x") == limits(max=["1"]) == (None, None)
+
+    node = nodes("A", node_id="A", device_plugin="counter", device_instances=["c1"])
+    card = {"source": "graph", "options": {"series": ["A:c1/rate", "A:c1/count"], "max:Hz": "2.5", "max:V": "1"}}
+    shown = http("POST", node.url + "/api/summary/preview", {"cards": [card]})[1]
+    assert shown["cards"][0]["blocks"][0]["limits"] == {"Hz": [None, 2.5]}  # only of units that are drawn
+    assert [f["key"] for f in shown["fields"][0] if f["type"] == "limits"] == ["Hz", ""]
+    page = {"id": "all", "name": "全体", "cards": [card]}
+    assert http("PUT", node.url + "/api/summary/layout", {"revision": 0, "pages": [page]})[0] == 200
+    assert http("GET", node.url + "/api/summary")[1]["cards"][0]["blocks"][0]["limits"] == {"Hz": [None, 2.5]}
+
+
 def test_every_plugin_declares_valid_options():
     for name, module in summary_page.MODULES.items():
         fresh = device(f"n:{name}", PLUGINS[name]().monitors(), "unknown", plugin=name)

@@ -1,6 +1,6 @@
 // A graph block: readings over time from /api/trends, one plot for each unit. It follows the latest
-// values, or shows a time chosen here, which is not saved and changes nothing for others.
-import { computed, defineComponent, h, onMounted, onUnmounted, ref, watch } from 'vue';
+// values, or shows a time chosen here. That and vertical axes set here are not saved and change nothing for others.
+import { computed, defineComponent, h, onMounted, onUnmounted, ref, useId, watch } from 'vue';
 
 const COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
 const PREFIXES = ['p', 'n', 'µ', 'm', '', 'k', 'M', 'G'];
@@ -39,8 +39,22 @@ const field = t => new Date((t - new Date(t * 1000).getTimezoneOffset() * 60) * 
 const moment = t => new Date(t * 1000).toLocaleString('ja-JP');
 const number = (value, digits) => value.toLocaleString('en-US', {minimumFractionDigits: digits, maximumFractionDigits: digits});
 
+// The ends of the vertical axis for values from low to high, where limits holds the fixed ends.
+function axisRange(low, high, [least, most]) {
+  const free = least === null && most === null;
+  if (free && high - low < 1e-6 * Math.abs(high)) low = high = (low + high) / 2;  // only rounding noise
+  if (most !== null) high = most;
+  if (least !== null) low = least;
+  else if (low >= 0 && low < high / 2) low = 0;  // small steps of a steady value stay visible, others start at 0
+  // All values may lie beyond the only fixed end.
+  if (low >= high && least !== null) high = low + (Math.abs(low) || 1);
+  if (low >= high && most !== null) low = high > 0 ? 0 : high - (Math.abs(high) || 1);
+  const room = (high - low) * 0.06 || Math.abs(high) * 0.05 || 1;
+  return [least === null && low !== 0 ? low - room : low, most === null ? high + room : high];
+}
+
 export const Graph = defineComponent({
-  props: {series: Array, span: Number, compact: Boolean},
+  props: {series: Array, span: Number, limits: Object, compact: Boolean},
   setup(props) {
     const root = ref(null);
     const width = ref(400);
@@ -51,6 +65,9 @@ export const Graph = defineComponent({
     const chosen = ref(null);  // {start, end} in seconds, instead of that
     const form = ref(null);  // the fields for it while they are open
     const drag = ref(null);  // {index, from, to} while a time is being picked with the pointer
+    const limits = ref({});  // unit -> [min, max] set here instead of those of the card; null is automatic
+    const axisForm = ref(null);  // {index, min, max, error}: the fields for them while open
+    const clip = useId();
     let timer, observer, stopped = false, latest = 0;
     const names = computed(() => props.series.map(s => s.id).join('\n'));
     const range = computed(() => chosen.value ? `${chosen.value.start} ${chosen.value.end}` : `${following.value}`);
@@ -82,6 +99,42 @@ export const Graph = defineComponent({
     watch(names, () => { data.value = null; load(); });
     watch(range, load);  // the lines so far stay until the new ones are there
     watch(() => props.span, span => { following.value = span; });
+
+    watch(() => JSON.stringify(props.limits), () => { limits.value = {}; axisForm.value = null; });
+
+    // Typed in the unit of the readings, as in the settings of the card: the unit on the axis follows its range.
+    function openLimits(index, unit) {
+      const [min, max] = limitsOf(unit).map(end => end === null ? '' : String(end));
+      axisForm.value = {index, min, max, error: ''};
+    }
+    const limitsOf = unit => limits.value[unit] ?? props.limits?.[unit] ?? [null, null];
+    function setLimits(unit, ends) {
+      const {[unit]: _, ...others} = limits.value;
+      limits.value = ends ? {...others, [unit]: ends} : others;
+      axisForm.value = null;
+    }
+    function limitsForm(unit, [low, high]) {
+      const rough = value => (value + 0).toLocaleString('en-US', {maximumSignificantDigits: 3});
+      const typed = axisForm.value;
+      const apply = event => {
+        event.preventDefault();
+        // An unfinished number such as "1e" reads as empty, which would mean automatic.
+        const bad = [...event.currentTarget.querySelectorAll('input')].some(input => input.validity.badInput);
+        const ends = [typed.min, typed.max].map(text => text === '' ? null : Number(text));
+        if (bad) axisForm.value = {...typed, error: '数値を入れてください'};
+        else if (!ends.includes(null) && ends[0] >= ends[1]) axisForm.value = {...typed, error: '最大は最小より大きくしてください'};
+        else setLimits(unit, ends);
+      };
+      return h('form', {onSubmit: apply, novalidate: true}, [
+        ...[['min', '最小', low], ['max', '最大', high]].map(([name, label, now]) => h('label', [label, ' ', h('input', {
+          type: 'number', step: 'any', value: typed[name], placeholder: `自動 ${rough(now)}`,
+          onInput: event => { axisForm.value = {...axisForm.value, [name]: event.target.value, error: ''}; }})])),
+        unit,
+        h('button', {class: 'primary'}, '適用'),
+        limitsOf(unit).some(end => end !== null) ? button('自動にする', () => setLimits(unit, [null, null])) : null,
+        limits.value[unit] && props.limits?.[unit] ? button('カードの設定に戻す', () => setLimits(unit, null)) : null,
+        typed.error ? h('span', {role: 'alert'}, typed.error) : h('span', {class: 'sub'}, '空欄は自動')]);
+    }
 
     function choose(start, end) {
       const span = Math.min(LONGEST, Math.max(SHORTEST, end - start));
@@ -149,17 +202,15 @@ export const Graph = defineComponent({
       if (!all.length) {
         return h('p', {class: 'sub', key: index}, `${props.compact ? '' : `${list.map(s => s.label).join('、')}：`}${data.value.complete ? data.value.range.includes(' ') ? 'この期間の記録はありません' : '記録はまだありません' : '記録を読み込んでいます'}`);
       }
-      let low = Math.min(...all.map(p => p[2])), high = Math.max(...all.map(p => p[3]));
+      const fixed = props.compact ? [null, null] : limitsOf(unit);
+      const ends = axisRange(all.reduce((least, p) => Math.min(least, p[2]), Infinity), all.reduce((most, p) => Math.max(most, p[3]), -Infinity), fixed);
+      let [low, high] = ends;
       const scale = scaleFor(unit, Math.max(Math.abs(low), Math.abs(high)));
       low *= scale.factor;
       high *= scale.factor;
-      if (high - low < 1e-6 * Math.abs(high)) low = high = (low + high) / 2;  // only rounding noise
-      if (low >= 0 && low < high / 2) low = 0;  // small steps of a steady value stay visible, others start at 0
-      const room = (high - low) * 0.06 || Math.abs(high) * 0.05 || 1;
-      if (low !== 0) low -= room;
-      high += room;
       const x = t => LEFT + (t - start) / span * (width.value - LEFT - RIGHT);
-      const y = v => TOP + (high - v * scale.factor) / (high - low) * (height - TOP - bottom);
+      // Far beyond a fixed end the exact place does not matter, and browsers fail to draw huge coordinates.
+      const y = v => Math.min(1e5, Math.max(-1e5, TOP + (high - v * scale.factor) / (high - low) * (height - TOP - bottom)));
       const axis = ticks(low, high, props.compact ? 2 : 5);
       const path = points => {
         let pen = 'M', result = '';
@@ -177,6 +228,16 @@ export const Graph = defineComponent({
         const from = x(before[0]), size = Math.max(3, x(after[0]) - from);
         return [[`${Math.round(from)} ${Math.round(size)}`, [from, size]]];
       })));
+      // Times with values beyond a fixed end, marked at that end so that they are never just missing.
+      const beyond = (fixed[0] === null && fixed[1] === null ? [] : [[TOP - 4, p => p[3] > ends[1]], [height - bottom, p => p[2] < ends[0]]]).flatMap(([top, outside]) => {
+        const found = [];
+        for (const at of lines.flatMap(line => line.points.filter(p => p && outside(p)).map(p => x(p[0]))).sort((a, b) => a - b)) {
+          const last = found.at(-1);
+          if (last && at - 2 <= last.to + 1) last.to = at + 2;
+          else found.push({from: at - 2, to: at + 2});
+        }
+        return found.map(({from, to}) => h('rect', {class: 'beyond', x: from, y: top, width: to - from, height: 4}));
+      });
       const single = points => points.filter((p, i) => p && !points[i - 1] && !points[i + 1]);
       const at = hover.value?.index === index ? hover.value.time : null;
       const near = at === null ? [] : lines.map(line => {
@@ -209,13 +270,22 @@ export const Graph = defineComponent({
       };
       const marked = drag.value?.index === index ? [x(drag.value.from), x(drag.value.to)].sort((a, b) => a - b) : null;
       const tipLeft = at === null ? 0 : x(at);
+      // The line is the mean of a while; a mark may come from an extreme that the mean does not show.
+      const within = p => p[1] >= ends[0] && p[1] <= ends[1];
+      const extreme = p => !within(p) ? '' : p[3] > ends[1] ? `（最大 ${number(p[3] * scale.factor, digits)}）`
+        : p[2] < ends[0] ? `（最小 ${number(p[2] * scale.factor, digits)}）` : '';
+      const open = axisForm.value?.index === index;
       return h('figure', {key: index}, [
         props.compact ? null : h('figcaption', [h('span', {class: 'unit'}, scale.unit),
           ...lines.map(line => h('span', {class: 'key'}, [h('i', {style: {background: line.color}}), line.label])),
-          gaps.size ? h('span', {class: 'key'}, [h('i', {class: 'gap'}), '値が途切れた時間']) : null]),
+          gaps.size ? h('span', {class: 'key'}, [h('i', {class: 'gap'}), '値が途切れた時間']) : null,
+          beyond.length ? h('span', {class: 'key'}, [h('i', {class: 'beyond'}), '縦軸の範囲を超えた値']) : null,
+          button(fixed.some(end => end !== null) ? '縦軸：指定中' : '縦軸：自動', () => { if (open) axisForm.value = null; else openLimits(index, unit); }, {'aria-expanded': open, title: '縦軸の範囲を変える'}),
+          open ? limitsForm(unit, ends) : null]),
         h('svg', {width: width.value, height, role: 'img', 'aria-label': `${list.map(s => s.label).join('、')} の時間変化`,
           onPointermove: move, onPointerleave: () => { hover.value = null; },
           onPointerdown: press, onPointerup: release, onPointercancel: () => { drag.value = null; }}, [
+          h('clipPath', {id: `${clip}-${index}`}, h('rect', {x: 0, y: TOP - 1, width: width.value, height: height - TOP - bottom + 2})),
           marked ? h('rect', {class: 'marked', x: marked[0], y: TOP, width: marked[1] - marked[0], height: height - TOP - bottom}) : null,
           ...[...gaps.values()].map(([from, size]) => h('rect', {class: 'gap', x: from, y: TOP, width: size, height: height - TOP - bottom})),
           ...axis.found.map(v => h('g', [
@@ -223,16 +293,17 @@ export const Graph = defineComponent({
             h('text', {x: LEFT - 6, y: y(v / scale.factor) + 4, 'text-anchor': 'end'}, number(v, axis.digits))])),
           ...(props.compact ? [] : timeTicks(start, end, Math.max(2, Math.floor(width.value / 110))).map(t =>
             h('text', {x: Math.min(width.value - 24, Math.max(LEFT, x(t))), y: height - 6, 'text-anchor': 'middle'}, clock(t, span)))),
-          ...lines.map(line => h('g', {stroke: line.color, fill: 'none', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}, [
+          h('g', {'clip-path': `url(#${clip}-${index})`}, lines.map(line => h('g', {stroke: line.color, fill: 'none', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round'}, [
             h('path', {d: path(line.points)}),
-            ...single(line.points).map(p => h('circle', {cx: x(p[0]), cy: y(p[1]), r: 1.5, fill: line.color, stroke: 'none'}))])),
+            ...single(line.points).map(p => h('circle', {cx: x(p[0]), cy: y(p[1]), r: 1.5, fill: line.color, stroke: 'none'}))]))),
+          ...beyond,
           at === null ? null : h('line', {class: 'cursor', x1: x(at), x2: x(at), y1: TOP, y2: height - bottom}),
-          ...near.filter(line => line.point).map(line => h('circle', {cx: x(line.point[0]), cy: y(line.point[1]), r: 4, fill: line.color, stroke: '#fff', 'stroke-width': 2})),
+          ...near.filter(line => line.point && within(line.point)).map(line => h('circle', {cx: x(line.point[0]), cy: y(line.point[1]), r: 4, fill: line.color, stroke: '#fff', 'stroke-width': 2})),
         ]),
         at === null ? null : h('div', {class: 'tip', style: tipLeft > width.value / 2 ? {right: `${width.value - tipLeft + 10}px`} : {left: `${tipLeft + 10}px`}}, [
           h('b', new Date(at * 1000).toLocaleString('ja-JP')),
           ...near.map(line => h('div', [h('i', {style: {background: line.color}}), props.compact ? null : `${line.label} `,
-            line.point ? `${number(line.point[1] * scale.factor, digits)} ${scale.unit}` : '値なし']))]),
+            line.point ? `${number(line.point[1] * scale.factor, digits)} ${scale.unit}${extreme(line.point)}` : '値なし']))]),
       ]);
     }
 
