@@ -16,6 +16,7 @@
 | step_timeout | 60 | ラン開始・停止の各段階で全プロセスの状態遷移を待つ秒数 |
 | auto_increment | true | ラン停止後に `run_info:run_number` を 1 増やす（daq-webctl の Auto increment と同じ） |
 | stop_to_idle | true | 停止時に STOP の後 RESET TASK・RESET DEVICE まで進めて IDLE にする（以前の metis_vue と同じ） |
+| restore_ip_seconds | 5 | Redis から消えた IP アドレスを確かめて書き戻す間隔（秒、1〜300）。0 なら書き戻さず警告だけ出す |
 | hook_timeout | 60 | pre/post スクリプトの制限時間（秒） |
 
 ## 監視値 `nestdaq`
@@ -50,7 +51,7 @@
 - すべてのプロセスが RUNNING で、`run_info:run_start_unix_time` から間隔以上たつと、ジョブ `auto_run_change` が「停止（番号 +1）→ 開始」を実行します。停止・開始の手順、スクリプト、スケーラー記録、heartbeat frame の切り替えは手動の場合と同じです。
 - 切り替えが失敗したら auto run は自動で無効になり、再試行しません。結果はジョブ欄と操作記録に出ます。
 - 回線断などで Redis に見えなくなったプロセスがある間は、最長 300 秒、戻るのを待ってから切り替えます。
-- 途切れの間に Redis から消えた IP アドレスは、METIS が控えから書き戻します（操作ログの `restore_ip`。条件は [SPEC.md](SPEC.md) の 2.7）。
+- 途切れの間に Redis から消えた IP アドレスは、METIS が控えから書き戻します（間隔は `restore_ip_seconds`。操作ログの `restore_ip`。条件は [SPEC.md](SPEC.md) の 2.7）。
 - 手動でランを止めると、RUNNING でなくなるので切り替えは起きません。有効のまま次にランを開始すれば、そこから数え直します。
 
 ## heartbeat frame の ON/OFF

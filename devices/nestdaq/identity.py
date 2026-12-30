@@ -29,6 +29,11 @@ return 1
 class Identities:
     def __init__(self):
         self.known = {}  # (service, instance) -> the FIELDS last seen complete
+        self.refused = set()  # without an address after the last refresh
+
+    def restorable(self, name):
+        """Whether the next refresh is expected to put back the address of this process."""
+        return name in self.known and name not in self.refused
 
     async def refresh(self, client, instances, sep=":"):
         """Remember every process that has its address, restore those that lost it: {(service, instance): ip}."""
@@ -41,9 +46,11 @@ class Identities:
                 pipe.hmget(health, *FIELDS)
                 pipe.get(presence)
             values = iter(await pipe.execute())
-        restored = {}
+        restored, refused = {}, set()
         for name, (health, presence) in keys.items():
             found, uuid = dict(zip(FIELDS, next(values))), next(values)
+            if not found["hostIp"]:
+                refused.add(name)
             if not uuid:  # no presence key: nestdaq has none for a process started with its own --id
                 continue
             if found["hostIp"]:
@@ -55,4 +62,5 @@ class Identities:
             if saved and saved["uuid"] == uuid and await client.eval(
                     RESTORE, 2, health, presence, uuid, *(part for item in saved.items() for part in item)):
                 restored[name] = saved["hostIp"]
+        self.refused = refused - restored.keys()
         return restored

@@ -517,6 +517,7 @@ def test_auto_run_survives_an_outage_that_expired_the_address(linked, fake, redi
 
 
 def test_restores_an_address_that_was_put_back_by_hand_before(daq, fake, redis_url):
+    assert operate(daq, "configure", restore_ip_seconds=1)[0] == 200
     process = fake("Sampler=1", ttl=2)
     wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}})
     process.terminate()
@@ -567,3 +568,27 @@ def test_restore_refuses_dead_replaced_and_everlasting_keys(redis_url):
     assert attempt() == 0 and client.hget("h", "hostIp") == "10.0.0.9"  # never overwritten
     client.hdel("h", "hostIp")
     assert attempt() == 1 and client.hget("h", "hostIp") == "10.0.0.1" and client.ttl("h") > 0
+
+
+def test_restore_interval_is_a_setting_and_is_announced(daq, fake, redis_url):
+    fake("Sampler=1")
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}})
+    assert monitor(daq)["restore_ip_seconds"] == 5
+    for wrong in (-1, 0.5, 301, "5", True):
+        assert operate(daq, "configure", restore_ip_seconds=wrong)[0] == 400
+    assert operate(daq, "configure", restore_ip_seconds=300)[0] == 200
+    wait_for(lambda: counts(daq) == {"Sampler": {"IDLE": 1}})
+    time.sleep(1.5)  # noted once; the next check is five minutes away
+    redis_cli(redis_url, "hdel", HEALTH, "hostIp")
+    wait_for(lambda: monitor(daq)["restoring_ip"] == ["Sampler:Sampler-0"])
+    assert monitor(daq)["without_ip"] == ["Sampler:Sampler-0"] and restored(daq) == []
+    # A start does not wait for the interval.
+    assert operate(daq, "start_run", run_number=1)[0] == 200
+    assert finished(daq, "start_run")["status"] == "succeeded" and len(restored(daq)) == 1
+
+    assert operate(daq, "configure", restore_ip_seconds=0)[0] == 200
+    redis_cli(redis_url, "hdel", HEALTH, "hostIp")
+    wait_for(lambda: monitor(daq)["without_ip"] == ["Sampler:Sampler-0"])
+    time.sleep(2)
+    assert monitor(daq)["restoring_ip"] == [] and len(restored(daq)) == 1
+    assert redis_cli(redis_url, "hexists", HEALTH, "hostIp") == "0"

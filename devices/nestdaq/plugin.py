@@ -94,6 +94,8 @@ class NestDAQDevice(BaseDevice):
         self.metrics_client = None
         self.instances = {}
         self.identities = Identities()
+        self.restore_ip_seconds = 5.0  # how often addresses are noted and put back; 0 = never
+        self.restore_checked = None  # monotonic time
         self.restore_error = ""
         self.last_seen = {}  # (service, instance) -> monotonic time, for AUTO_RUN_PATIENCE
         self.auto_run_waits_for = []
@@ -125,7 +127,8 @@ class NestDAQDevice(BaseDevice):
                 "parameters_url": self.parameters_url,
                 "separator": self.separator, "step_timeout": self.step_timeout,
                 "auto_increment": self.auto_increment, "hook_timeout": self.hook_timeout,
-                "stop_to_idle": self.stop_to_idle, "snapshot_devices": self.snapshot_devices,
+                "stop_to_idle": self.stop_to_idle, "restore_ip_seconds": self.restore_ip_seconds,
+                "snapshot_devices": self.snapshot_devices,
                 "snapshot_dir": self.snapshot_dir, "snapshot_stages": self.snapshot_stages,
                 "hbf_devices": self.hbf_devices, "auto_run_enabled": self.auto_run_enabled,
                 "auto_run_seconds": self.auto_run_seconds}
@@ -139,6 +142,7 @@ class NestDAQDevice(BaseDevice):
         self.auto_increment = bool(settings.get("auto_increment", self.auto_increment))
         self.hook_timeout = float(settings.get("hook_timeout", self.hook_timeout))
         self.stop_to_idle = bool(settings.get("stop_to_idle", self.stop_to_idle))
+        self.restore_ip_seconds = float(settings.get("restore_ip_seconds", self.restore_ip_seconds))
         self.snapshot_devices = list(settings.get("snapshot_devices", self.snapshot_devices))
         self.snapshot_dir = settings.get("snapshot_dir", self.snapshot_dir)
         self.snapshot_stages = list(settings.get("snapshot_stages", self.snapshot_stages))
@@ -221,7 +225,10 @@ class NestDAQDevice(BaseDevice):
         try:
             client = self.client()
             self.instances = await asyncio.wait_for(model.read_instances(client, self.separator), POLL_TIMEOUT)
-            await self.restore_addresses()
+            # Half a second early rather than a whole poll late.
+            if self.restore_checked is None or \
+                    time.monotonic() - self.restore_checked > self.restore_ip_seconds - 0.5:
+                await self.restore_addresses()
             self.run_info = await asyncio.wait_for(model.read_run_info(client), POLL_TIMEOUT)
             if self.ticks % TOPOLOGY_EVERY == 1 or not self.online:
                 self.topology = await asyncio.wait_for(model.read_topology(client, self.separator), POLL_TIMEOUT)
@@ -246,6 +253,9 @@ class NestDAQDevice(BaseDevice):
 
     async def restore_addresses(self):
         """Put back addresses that expired while a process could not reach Redis (see identity.py)."""
+        if not self.restore_ip_seconds:
+            return
+        self.restore_checked = time.monotonic()
         try:
             restored = await asyncio.wait_for(
                 self.identities.refresh(self.client(), self.instances, self.separator), POLL_TIMEOUT)
@@ -260,6 +270,13 @@ class NestDAQDevice(BaseDevice):
                 self.instances[(service, instance)]["ip"] = ip
             await self.note("restore_ip", f"Redis から消えていた {service}{self.separator}{instance} の"
                             f" IP アドレス {ip} を書き戻しました", parameters={"instance": instance, "ip": ip})
+
+    def restoring_ip(self):
+        """Those of without_ip that the next check is expected to put right."""
+        if not self.restore_ip_seconds or self.restore_error:
+            return []
+        return model.without_ip({name: item for name, item in self.instances.items()
+                                 if self.identities.restorable(name)}, self.separator)
 
     def absent(self):
         """Processes that were in Redis within AUTO_RUN_PATIENCE and are not there now."""
@@ -377,6 +394,10 @@ class NestDAQDevice(BaseDevice):
         stop_to_idle = parameters.get("stop_to_idle", self.stop_to_idle)
         if not isinstance(stop_to_idle, bool):
             raise ValueError("stop_to_idle は true/false です")
+        restore_ip_seconds = parameters.get("restore_ip_seconds", self.restore_ip_seconds)
+        if type(restore_ip_seconds) not in (int, float) or not (
+                restore_ip_seconds == 0 or 1 <= restore_ip_seconds <= 300):
+            raise ValueError("restore_ip_seconds は 1〜300 秒、または 0（書き戻さない）です")
         snapshot_devices = device_list(parameters.get("snapshot_devices", self.snapshot_devices), "snapshot_devices")
         hbf_devices = device_list(parameters.get("hbf_devices", self.hbf_devices), "hbf_devices")
         snapshot_dir = parameters.get("snapshot_dir", self.snapshot_dir)
@@ -409,6 +430,7 @@ class NestDAQDevice(BaseDevice):
         self.parameters_url = parameters_url.strip()
         self.separator, self.step_timeout, self.auto_increment = separator, float(step_timeout), auto_increment
         self.hook_timeout, self.stop_to_idle = float(hook_timeout), stop_to_idle
+        self.restore_ip_seconds, self.restore_checked = float(restore_ip_seconds), None
         self.snapshot_devices, self.hbf_devices = snapshot_devices, hbf_devices
         self.auto_run_enabled, self.auto_run_seconds = auto_run_enabled, auto_run_seconds
         self.snapshot_dir, self.snapshot_stages = snapshot_dir, [stage for stage in HOOKS if stage in snapshot_stages]
@@ -1009,6 +1031,7 @@ class NestDAQDevice(BaseDevice):
             "auto_run_seconds": self.auto_run_seconds,
             "allowed_dirs": [str(path) for path in allowed_dirs()],
             "without_ip": model.without_ip(self.instances, self.separator),
+            "restoring_ip": self.restoring_ip(), "restore_ip_seconds": self.restore_ip_seconds,
             "summary": model.summarise(self.instances) if self.online else None,
             "run_number": self.run_info["run_number"], "latest_run_number": self.run_info["latest_run_number"],
 

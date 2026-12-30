@@ -55,6 +55,12 @@
             "maximum": 3600,
             "description": "pre/post スクリプトの制限時間（秒）"
           },
+          "restore_ip_seconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 300,
+            "description": "Redis から消えた IP アドレスを確かめて自動で書き戻す間隔（秒、1〜300）。0 なら書き戻さず警告だけ出す"
+          },
           "stop_to_idle": {
             "type": "boolean",
             "description": "停止時に STOP の後 RESET TASK・RESET DEVICE まで進めて IDLE にする（旧 metis_vue と同じ）"

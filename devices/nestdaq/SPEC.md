@@ -110,6 +110,7 @@
 | step_timeout | 60 | 各段階で状態遷移を待つ秒数（1〜3600） |
 | auto_increment | true | 停止後にラン番号を 1 増やす |
 | stop_to_idle | true | 停止時に RESET TASK・RESET DEVICE まで進めて IDLE にする |
+| restore_ip_seconds | 5 | 消えた IP アドレスを確かめて書き戻す間隔（1〜300 秒）。0 なら書き戻さない |
 | hook_timeout | 60 | スクリプトの制限時間（1〜3600 秒） |
 | auto_run_enabled / auto_run_seconds | false / 3600 | auto run（間隔は 60 秒〜7 日） |
 | hbf_devices | なし | heartbeat frame を切り替える AMANEQ デバイスの ID |
@@ -128,6 +129,7 @@ URL は画面と監視値ではパスワードを伏せて表示します。伏�
 | services | サービスごとの状態数と、インスタンスごとの状態・ホスト・CPU・メモリ・レート |
 | run_number, latest_run_number, run_comment, run_start_unix_time, daq_error_status | ラン情報 |
 | without_ip | `health` に `hostIp` のないプロセス |
+| restoring_ip | `without_ip` のうち、次の確認で自動で書き戻す見込みのもの。画面の警告で「自動で書き戻します」と知らせる |
 | topology | endpoint と link |
 | parameters, parameter_notifications, parameters_error | パラメータと、keyspace 通知が有効か |
 | hooks, hook_timeout | スクリプトの設定 |
@@ -201,13 +203,15 @@ auto run の切り替えでは、停止の前にも `hostIp` を確かめます�
 #### 消えた IP アドレスの書き戻し
 
 nestdaq は `health` の `hostIp` などを起動時に 1 回だけ書き、あとは期限（`--max-ttl`）を延ばすだけです。回線断などで更新が期限より長く途切れるとキーが消え、更新が再開しても `hostIp` のないキーになります。
-METIS は 1 秒ごとの読み直しのたびに、各プロセスの起動時の項目（`uuid`, `hostIp`, `hostName`, `instanceID`, `serviceName`, `createdTime`）を控え、`hostIp` が消えていたら控えから書き戻します。
+METIS は `restore_ip_seconds` ごと（既定 5 秒）と、開始前・INITIALIZED での `hostIp` の確認の直前に、各プロセスの起動時の項目（`uuid`, `hostIp`, `hostName`, `instanceID`, `serviceName`, `createdTime`）を控え、`hostIp` が消えていたら控えから書き戻します。
 
 次のすべてを満たすときだけ書きます。確認と書き込みは Redis のスクリプト（EVAL）で一度に行います。
 
 - `presence` の `uuid`（nestdaq がプロセスごとに作る値）が、控えたときと同じ。再起動したプロセスや、別の計算機で起動したプロセスには、前の IP を書きません。`presence` は動いているプロセスだけが更新するので、止まったプロセスのキーも戻しません。
 - `health` のキーがあり、期限が付いている。キーを新しく作ることも、期限を変えることもしません。
 - `hostIp` がない。今ある値は上書きしません。
+
+`restore_ip_seconds` が 0 なら、控えることも書き戻すこともせず、警告だけ出します。
 
 控えは METIS のメモリにだけあります。METIS の起動前に消えていた IP と、`--id` を指定して起動したプロセス（`presence` がない）は書き戻せず、これまでどおり警告します。手で `hostIp` を入れたプロセスは、それ以降の途切れでは書き戻します。
 ほかに途切れで消えるのは `channel:*` と `socket:*` ですが、次の INIT DEVICE 以降でプロセスが書き直すので、書き戻しません。

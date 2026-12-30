@@ -252,17 +252,19 @@ async function showSnapshot(entry) {
   snapshotContent.value = found ? JSON.stringify(found.content, null, 1) : '見つかりません';
 }
 
+const lostIp = computed(() => (data.value.without_ip ?? []).filter(name => !data.value.restoring_ip?.includes(name)));
 function openSettings() {
   settings.value = { registry_url: data.value.registry_url ?? '', metrics_url: data.value.metrics_url ?? '',
     parameters_url: data.value.parameters_url ?? '',
     separator: data.value.separator ?? ':', step_timeout: data.value.step_timeout ?? 60,
     auto_increment: data.value.auto_increment ?? true, hook_timeout: data.value.hook_timeout ?? 60,
-    stop_to_idle: data.value.stop_to_idle ?? true };
+    stop_to_idle: data.value.stop_to_idle ?? true, restore_ip_seconds: data.value.restore_ip_seconds ?? 5 };
   settingsDialog.value?.showModal();
 }
 
 async function saveSettings() {
-  const result = await run('configure', { ...settings.value, step_timeout: Number(settings.value.step_timeout), hook_timeout: Number(settings.value.hook_timeout) },
+  const result = await run('configure', { ...settings.value, step_timeout: Number(settings.value.step_timeout), hook_timeout: Number(settings.value.hook_timeout),
+    restore_ip_seconds: Number(settings.value.restore_ip_seconds) },
     () => '接続設定を保存しました。');
   if (result) settingsDialog.value?.close();
 }
@@ -339,8 +341,12 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
     </header>
     <p v-if="data.error" class="nestdaq-error">{{ data.error }}</p>
     <p v-if="data.metrics_error" class="nestdaq-error">{{ data.metrics_error }}</p>
-    <p v-if="online && data.without_ip?.length" class="nestdaq-error" role="alert">
-      IP アドレスが Redis から消えているプロセスがあります: {{ data.without_ip.join(', ') }}。METIS は消える前の値を控えていないため、自動で書き戻せません。このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。
+    <p v-if="online && data.restoring_ip?.length" class="nestdaq-error" role="alert">
+      IP アドレスが Redis から消えているプロセスがあります: {{ data.restoring_ip.join(', ') }}。{{ data.restore_ip_seconds }} 秒以内に METIS が自動で書き戻します。操作は不要です。
+    </p>
+    <p v-if="online && lostIp.length" class="nestdaq-error" role="alert">
+      IP アドレスが Redis から消えているプロセスがあります: {{ lostIp.join(', ') }}。{{ data.restore_ip_seconds
+        ? 'METIS では自動で書き戻せません（消える前の値の控えがない、またはプロセスを確かめられません）。' : '自動の書き戻しは無効です（接続設定で変更）。' }}このままでは次のランを開始できません。ランを止めたあとで、これらのプロセスを再起動してください。
     </p>
     <p v-if="message" class="nestdaq-message" role="status">{{ message }}</p>
     <p v-if="failure" class="nestdaq-error" role="alert">{{ failure }}</p>
@@ -626,6 +632,7 @@ onUnmounted(() => { unsubscribe?.(); clearInterval(clock); });
         <label>各段階の待ち時間（秒）<input v-model="settings.step_timeout" type="number" min="1" max="3600"></label>
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.auto_increment" type="checkbox"> 停止後にラン番号を 1 増やす</label>
         <label style="display:flex;gap:.4rem;align-items:center"><input v-model="settings.stop_to_idle" type="checkbox"> 停止時に RESET TASK・RESET DEVICE まで進める（IDLE にする）</label>
+        <label>消えた IP アドレスを確かめて書き戻す間隔（秒、0 で書き戻さない）<input v-model="settings.restore_ip_seconds" type="number" min="0" max="300" required></label>
         <label>スクリプトの制限時間（秒）<input v-model="settings.hook_timeout" type="number" min="1" max="3600"></label>
         <div class="nestdaq-row">
           <button type="submit" class="primary" :disabled="busy">保存</button>
