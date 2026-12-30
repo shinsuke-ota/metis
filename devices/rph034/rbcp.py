@@ -4,12 +4,19 @@ from struct import Struct
 
 HEADER = Struct("!BBBBI")
 SET_VOLTAGE = 0x10
-REGISTERS = {"set_voltage": SET_VOLTAGE, "voltage": 0x18, "current_limit": 0x20, "current": 0x30}
+CURRENT_LIMIT = 0x20
+REGISTERS = {"set_voltage": SET_VOLTAGE, "voltage": 0x18, "current_limit": CURRENT_LIMIT, "current": 0x30}
+REMOTE = 0x05  # 1: remote control on
+KILL = 0x0b  # 0: released, KILL_ALL: all channels. Whether each bit is one channel is not confirmed.
+KILL_ALL = 0x0f
+RAMP = 0x0c  # one byte per channel; the unit is not known
 
 
 def exchange(sock, command, transaction, address, size, payload=b""):
     sock.send(HEADER.pack(0xff, command, transaction, size, address) + payload)
     reply = sock.recv(512)
+    while len(reply) >= HEADER.size and reply[2] != transaction:  # a late answer to an earlier request
+        reply = sock.recv(512)
     if len(reply) < HEADER.size:
         raise OSError("RBCP 応答が短すぎます")
     version, flags, received_id, length, received_address = HEADER.unpack_from(reply)
@@ -36,11 +43,26 @@ def read_channels(host, port):
         ]
 
 
-def zero_channel(host, port, channel):
-    address = SET_VOLTAGE + 2 * (channel - 1)
+def read_control(host, port):
+    """Remote control, kill and the ramp of each channel."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(.25)
+        sock.connect((host, port))
+        remote = exchange(sock, 0xc0, 0, REMOTE, 1)[0]
+        kill, *ramps = exchange(sock, 0xc0, 1, KILL, 5)
+        return {"remote": remote, "kill": kill, "ramps": ramps}
+
+
+def write_register(host, port, address, value, size=1):
+    """Write once and read back: what the register holds afterwards decides, not the acknowledgement."""
+    data = value.to_bytes(size, "big")
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(.5)
         sock.connect((host, port))
-        exchange(sock, 0x80, 0, address, 2, b"\x00\x00")
-        if exchange(sock, 0xc0, 1, address, 2) != b"\x00\x00":
-            raise OSError("設定電圧のゼロを読み戻せませんでした")
+        try:
+            exchange(sock, 0x80, 0, address, size, data)
+        except TimeoutError:
+            pass
+        found = exchange(sock, 0xc0, 1, address, size)
+        if found != data:
+            raise OSError(f"書いた値 {value} に対して {int.from_bytes(found, 'big')} が読み戻されました")
